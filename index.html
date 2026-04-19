@@ -57,743 +57,50 @@ tailwind.config = {
 </head>
 <body class="bg-white dark:bg-navy text-navy dark:text-navy-light min-h-screen">
 <div id="root"></div>
-<script>
+<script type="module">
+import { PRD_SECTIONS, PRD_OPTIONS, getSection, getGuidance, getSchema, createEmptyPRD, createSamplePRD, genId } from './js/core/schema.js';
+import { isTemplate, hasReal, len, calculateCompleteness, getFieldProgress, getScoreLevel, levelColor } from './js/core/scoring.js';
+import { saveProject as idbSaveProject, loadProject as idbLoadProject, loadAllScores as idbLoadAllScores, deleteProject as idbDeleteProject, clearAll as idbClearAll, saveMeta as _storageSet, loadMeta as _storageGet, removeMeta as _storageRemove } from './js/storage/repository.js';
+import { ACTIONS } from './js/state/actions.js';
+import { createInitialState, prdReducer } from './js/state/reducer.js';
+import { callChatAPI, isReasoningModel } from './js/ai/client.js';
+import { buildChatPrompt, buildExtractPrompt, buildDecomposePrompt } from './js/ai/prompts.js';
+import { forceShortMsg, parseExtraction, parseExtractResult, parseDecomposeResult } from './js/ai/parser.js';
+
 dayjs.extend(window.dayjs_plugin_relativeTime);
 dayjs.locale('zh-cn');
 const html = htm.bind(React.createElement);
 const {useState,useEffect,useContext,useReducer,useRef,useCallback,useMemo,createContext,Fragment} = React;
 
-// ============================================================
-// SECTION 2: CONSTANTS
-// ============================================================
-
-const SECTIONS = [
-  {num:1,key:'overview',name:'项目概况（立项五要素）',icon:'📋',shortName:'概况'},
-  {num:2,key:'goals',name:'业务目标与成功指标',icon:'🎯',shortName:'目标'},
-  {num:3,key:'users',name:'用户与干系人分析',icon:'👥',shortName:'用户'},
-  {num:4,key:'competition',name:'竞品分析',icon:'🔍',shortName:'竞品'},
-  {num:5,key:'alternatives',name:'替代方案与权衡',icon:'⚖️',shortName:'方案'},
-  {num:6,key:'scenarios',name:'场景与用户旅程',icon:'🗺️',shortName:'场景'},
-  {num:7,key:'requirements',name:'功能需求',icon:'⚡',shortName:'需求'},
-  {num:8,key:'nonfunctional',name:'非功能需求',icon:'🛡️',shortName:'非功能'},
-  {num:9,key:'constraints',name:'约束与依赖',icon:'🔗',shortName:'约束'},
-  {num:10,key:'analytics',name:'数据埋点与分析',icon:'📊',shortName:'埋点'},
-  {num:11,key:'timeline',name:'里程碑与资源规划',icon:'📅',shortName:'规划'},
-  {num:12,key:'risks',name:'风险评估与缓解',icon:'⚠️',shortName:'风险'},
-  {num:13,key:'acceptance',name:'验收标准与成功标准',icon:'✅',shortName:'验收'}
-];
-
-const STATUS_OPTIONS = ['提议','已评审','开发中','已上线','已废弃'];
-const PRIORITY_OPTIONS = ['P0','P1','P2'];
-const KANO_OPTIONS = ['基本型','期望型','兴奋型','无差异型'];
-
-const GUIDANCE_DATA = {
-  overview: {
-    questions:[
-      '这个产品解决的核心问题是什么？',
-      '目标用户的典型特征是什么（年龄/职业/技术水平）？',
-      '用户当前如何解决这个问题？',
-      '产品的一句话定位是什么？',
-      '核心价值主张是否遵循"使[用户]能够[做某事]从而[获得收益]"？',
-      '这个产品与竞品最大的区别是什么？',
-      '如果只用一句话向朋友介绍这个产品，你会怎么说？'
-    ],
-    methods:['价值主张画布(Value Proposition Canvas)','Elevator Pitch','精益画布(Lean Canvas)'],
-    tips:['价值主张公式：使[目标用户]能够[解决痛点]从而[获得收益]','一句话定位 = 目标用户 + 核心场景 + 差异化价值'],
-    example:{oneLiner:'面向产品经理的AI辅助PRD写作工具',targetUsers:'1-5年经验的产品经理，需要频繁撰写和迭代PRD',valueProposition:'使产品经理能够通过科学的引导式问答快速生成高质量PRD，从而将PRD撰写时间从2小时缩短到30分钟'}
-  },
-  goals: {
-    questions:[
-      '这个产品的北极星指标是什么？',
-      '如何衡量产品是否成功？（3个月内达到什么数据）',
-      '业务目标和用户目标是否对齐？',
-      '每个目标是否有可量化的KPI？',
-      'KPI的基线值是多少？目标值是多少？',
-      '测量方法和频率是什么？'
-    ],
-    methods:['OKR(Objectives & Key Results)','SMART原则','北极星指标(North Star Metric)','HEART框架'],
-    tips:['好的KPI：可量化、有时间范围、有基线值','北极星指标：一个最能代表产品核心价值的指标','OKR示例: O-提升用户留存率, KR1-30日留存从20%提升到35%'],
-    example:{items:[{goal:'提升PRD撰写效率',kpi:'PRD平均撰写时间',measurement:'对比使用前后撰写时间，目标降低60%'},{goal:'提高PRD质量',kpi:'PRD评审通过率',measurement:'统计评审一次通过率，目标达到80%'}]}
-  },
-  users: {
-    questions:[
-      '产品的核心用户群是谁？（至少2个角色）',
-      '每个用户角色的典型使用场景是什么？',
-      '用户当前最大的痛点是什么？',
-      '用户"雇佣"这个产品来完成什么任务？(JTBD)',
-      '干系人中谁对产品有决策权？',
-      '痛点是如何验证的？（访谈/问卷/数据分析？）',
-      '不同用户角色的需求是否有冲突？'
-    ],
-    methods:['用户画像(User Persona)','JTBD(Jobs to be Done)','干系人地图','同理心地图(Empathy Map)'],
-    tips:['每个画像必须有：姓名、场景、痛点、动机','JTBD: 用户"雇佣"你的产品来完成什么任务？','痛点来源要标注：用户访谈/数据分析/竞品分析'],
-    example:{personas:[{name:'张三（初级PM）',scenario:'刚转岗做产品，不熟悉PRD写作规范',painPoints:'不知道PRD该写哪些内容，经常被评审打回',motivations:'希望有标准化的引导流程帮助完成高质量PRD'}],stakeholders:'内部：产品总监(审批)、开发Lead(评估可行性)、测试Lead(评估测试范围)\n外部：用户代表(需求验证)',validatedPainPoints:'1. 用户访谈(N=15)：80%的PM表示PRD撰写耗时>2小时 (来源:内部调研)\n2. 数据分析：PRD评审平均打回次数2.3次'}
-  },
-  scenarios: {
-    questions:[
-      '用户使用产品的3个最常见场景是什么？',
-      '每个场景的触发条件是什么？',
-      '每个场景包含哪些关键步骤？',
-      'Happy Path的期望结果是什么？',
-      '可能出现哪些异常情况？',
-      '用户在什么情况下会放弃使用？',
-      '不同场景之间有没有依赖关系？'
-    ],
-    methods:['用户旅程地图(User Journey Map)','故事映射(Story Mapping)','Double Diamond'],
-    tips:['每个场景 = 触发条件 → 关键步骤 → 期望结果','必须包含异常路径：网络断开、权限不足、数据为空等','Happy Path先写，再补充异常路径'],
-    example:{items:[{trigger:'PM收到新需求，需要写PRD',steps:'1.打开工具→2.选择项目概况→3.填写产品定位→4.按步骤引导填写各板块→5.检查完整度→6.导出PRD',expectedResult:'生成一份完整度≥80%的PRD文档'}],exceptionPaths:'异常：用户中途保存退出→下次自动恢复草稿\n异常：导出时完整度不足→提示缺失项并阻止导出'}
-  },
-  requirements: {
-    questions:[
-      'MVP必须包含哪些功能？（P0）',
-      '每个功能的用户故事是什么(As a...I want...So that...)？',
-      '每个功能的验收标准是什么(Given-When-Then)？',
-      'P1和P2功能有哪些？',
-      '功能之间是否有依赖关系？',
-      '哪些功能可以砍掉而不影响核心价值？'
-    ],
-    methods:['MoSCoW优先级','RICE评分(Reach×Impact×Confidence/Effort)','用户故事(As a...)','BDD验收标准(Given-When-Then)'],
-    tips:['P0=没有它产品不成立，P1=应该有，P2=锦上添花','RICE评分：覆盖率×影响力×信心度/开发量','用户故事格式：As a [角色], I want [功能], so that [目的]'],
-    example:{items:[{reqId:'REQ-001',title:'步骤式PRD引导',desc:'按8大板块引导用户填写PRD',priority:'P0',status:'提议',userStory:'As a PM, I want to 按步骤引导填写PRD, so that 我不会遗漏重要内容',acceptanceCriteria:'Given 用户创建新版本, When 进入引导模式, Then 显示8个板块的步骤导航和表单',businessRules:'每个板块必须达到最低评分才能进入下一步'}]}
-  },
-  nonfunctional: {
-    questions:[
-      '页面加载时间要求是多少？',
-      '系统需要支持多少并发用户？',
-      '数据安全有什么要求？',
-      '系统的可用性要求(99.9%?)',
-      '是否需要支持移动端？',
-      '数据保留策略是什么？'
-    ],
-    methods:['性能基准测试','安全合规清单','可用性启发式评估(Nielsen 10准则)'],
-    tips:['指标必须可量化："95%请求<200ms"','安全至少考虑：数据加密、权限控制、审计日志','可用性：支持主流浏览器最新2个版本'],
-    example:{performance:{description:'页面首次加载<3秒，交互响应<200ms',metrics:'LCP<2.5s, FID<100ms, CLS<0.1'},security:{description:'所有数据本地存储，不上传服务器',metrics:'localStorage加密存储，敏感信息不记录日志'}}
-  },
-  constraints: {
-    questions:[
-      '有哪些技术限制？（浏览器兼容性、平台要求等）',
-      '有哪些业务限制？（合规、法规、时间约束等）',
-      '依赖哪些外部服务或系统？',
-      '每个约束的缓解措施是什么？',
-      '最可能导致项目失败的3个风险是什么？',
-      '是否有预算或人力资源限制？'
-    ],
-    methods:['风险矩阵(Risk Matrix)','SWOT分析','依赖图谱'],
-    tips:['每条约束必须有缓解措施','Amazon Internal FAQ思路：最可能失败的3个原因是什么？','区分技术约束vs业务约束vs外部依赖'],
-    example:{technical:'前端单文件，无法使用Node.js模块',business:'需支持离线使用，无后端服务',dependencies:'依赖CDN可用性（Tailwind/React/Chart.js）',mitigations:'1. 技术约束→所有逻辑前端实现\n2. CDN依赖→可打包为离线版本\n3. 数据存储→localStorage限制5-10MB，定期导出JSON备份'}
-  },
-  competition: {
-    questions:[
-      '直接竞品有哪些？至少列出2个',
-      '间接竞品或替代方案有哪些？',
-      '我们的核心差异化优势是什么？',
-      '竞品的目标用户和我们有什么不同？',
-      '竞品做得最好的功能是什么？我们能超越吗？',
-      '市场定位如何区分？高端/低端/垂直/通用？'
-    ],
-    methods:['竞品矩阵(Feature Comparison Matrix)','SWOT分析','波特五力模型','市场定位图(Positioning Map)'],
-    tips:['竞品分析要包含直接竞品和间接竞品','差异化不是功能差异，而是用户价值差异','用竞品矩阵横向对比核心功能'],
-    example:{directCompetitors:[{name:'产品A',strengths:'功能全面，品牌知名度高',weaknesses:'价格高，学习曲线陡'}],indirectCompetitors:[{name:'手动Excel',strengths:'灵活，无学习成本',weaknesses:'效率低，容易出错'}],differentiation:'AI辅助生成，科学引导，降低PM专业门槛',marketPosition:'面向初中级PM的专业级PRD工具'}
-  },
-  alternatives: {
-    questions:[
-      '实现这个需求有哪些不同的技术方案？',
-      '每个方案的优缺点是什么？',
-      '为什么选择了当前方案而不是其他方案？',
-      '做了哪些权衡(Trade-off)？',
-      '如果当前方案失败，备用方案是什么？',
-      '有没有更简单的方案能达到80%的效果？'
-    ],
-    methods:['方案对比矩阵(Decision Matrix)','PoC(概念验证)','Google Design Doc "Alternatives Considered"'],
-    tips:['至少考虑2个替代方案','每个方案必须有明确的优缺点','决策理由要比"感觉更好"更具体','Google要求所有Design Doc必须包含Alternatives Considered'],
-    example:{options:[{name:'方案A：纯前端实现',pros:'无需服务器，快速部署，离线可用',cons:'功能受限，无法多端同步',decision:'选择此方案，MVP阶段验证核心流程最重要'},{name:'方案B：前后端分离',pros:'功能扩展性强，可多端同步',cons:'需要服务器，开发周期长'}],tradeOffs:'开发速度 vs 功能完整性：MVP选择速度'}
-  },
-  analytics: {
-    questions:[
-      '需要追踪哪些核心用户行为？',
-      '每个埋点事件的触发条件和参数是什么？',
-      '需要搭建哪些数据看板？',
-      '数据隐私合规如何保障？（GDPR/个保法）',
-      '数据保留策略是什么？',
-      'A/B测试的指标和分流策略是什么？'
-    ],
-    methods:['事件追踪设计(Event Tracking)','数据看板设计(Dashboard Design)','A/B测试框架','字节跳动数据导向方法论'],
-    tips:['埋点设计要和业务目标KPI挂钩','每个事件要有明确的触发条件和参数','隐私合规：最小数据采集，用户知情同意'],
-    example:{events:[{name:'prd_section_complete',trigger:'用户完成一个板块填写',params:'section_key, completion_score, time_spent'},{name:'prd_export',trigger:'用户导出PRD文档',params:'format, total_score, section_count'}],dashboards:['PRD完整度分布看板','板块完成耗时看板','用户留存漏斗'],privacyCompliance:'仅采集使用行为数据，不上传PRD内容，符合个保法最小必要原则'}
-  },
-  timeline: {
-    questions:[
-      '项目的关键里程碑有哪些？',
-      '每个里程碑的交付物是什么？',
-      '需要哪些资源（人力/技术/预算）？',
-      '里程碑之间的依赖关系是什么？',
-      '缓冲时间留了多少？',
-      '关键路径上的风险是什么？'
-    ],
-    methods:['甘特图(Gantt Chart)','关键路径法(CPM)','敏捷迭代规划(Sprint Planning)','里程碑清单'],
-    tips:['里程碑要有明确的日期和交付物','资源规划要包含人力和预算','预留15-20%的缓冲时间'],
-    example:{milestones:[{name:'MVP发布',date:'2026-06-01',deliverables:'核心PRD编辑+导出功能'},{name:'V1.0正式版',date:'2026-08-01',deliverables:'AI辅助+模板库+协作功能'}],resources:[{role:'前端开发',count:1,time:'3个月'},{role:'产品经理',count:1,time:'全程'}],budget:'人力成本约XX万'}
-  },
-  risks: {
-    questions:[
-      '项目最大的3个风险是什么？',
-      '每个风险的发生概率和影响程度？',
-      '每个风险的缓解措施是什么？',
-      '谁负责跟踪每个风险？',
-      '如果风险发生，应急预案是什么？',
-      '有什么"未知的未知"需要关注？'
-    ],
-    methods:['风险矩阵(Risk Matrix)','FMEA(失效模式分析)','Pre-mortem(事前验尸)','Amazon Internal FAQ'],
-    tips:['风险要量化：概率(高/中/低)x影响(高/中/低)','每个风险必须有owner和缓解措施','Pre-mortem：假设项目已失败，回顾原因'],
-    example:{risks:[{description:'AI API服务不稳定导致功能不可用',probability:'中',impact:'高',mitigation:'设计降级方案，API不可用时切换到本地模板模式',owner:'技术负责人'}],contingencyPlan:'如果AI能力无法在MVP前稳定，先发布纯模板版本，AI功能作为V1.1迭代'}
-  },
-  acceptance: {
-    questions:[
-      '产品上线前必须通过哪些验收场景？',
-      '每个P0功能至少有1个验收场景吗？',
-      '成功标准如何映射到业务目标KPI？',
-      '谁来验收？验收标准是什么？',
-      '灰度发布还是全量发布？',
-      '回滚条件是什么？'
-    ],
-    methods:['BDD(Given-When-Then)','验收测试用例','成功指标映射'],
-    tips:['每个P0功能至少1个验收场景','验收格式：Given[前置条件] When[操作] Then[预期结果]','成功标准必须映射回板块2的KPI'],
-    example:{scenarios:[{text:'Given 用户已完成所有板块填写且评分≥25分, When 点击"生成PRD", Then 成功生成并下载Markdown格式PRD文档'},{text:'Given 用户首次打开应用, When 页面加载完成, Then 自动显示"智能办公助手"示例数据'}],successCriteriaMapping:'KPI: PRD撰写时间 → 目标: 使用工具后撰写时间降低60%\nKPI: PRD评审通过率 → 目标: 使用工具后一次通过率达80%'}
-  }
-};
+// 从 Schema 模块构建兼容常量
+const SECTIONS = PRD_SECTIONS;
+const STATUS_OPTIONS = PRD_OPTIONS.status;
+const PRIORITY_OPTIONS = PRD_OPTIONS.priority;
+const KANO_OPTIONS = PRD_OPTIONS.kanoType;
+const GUIDANCE_DATA = {};
+PRD_SECTIONS.forEach(s => { if (s.guidance) GUIDANCE_DATA[s.key] = s.guidance; });
+const SECTION_SCHEMAS = {};
+PRD_SECTIONS.forEach(s => {
+  SECTION_SCHEMAS[s.key] = { label:s.name, fields:s.fields, arrayFields:s.arrayFields, nfrCategories:s.nfrCategories, nfrFields:s.nfrFields };
+});
+window.__SECTION_SCHEMAS = SECTION_SCHEMAS;
 
 // ============================================================
-// SECTION 2B: AI CHAT FIELD SCHEMAS
+// [已迁移] SECTION 2-6.5 → js/ 模块文件
 // ============================================================
+// 常量、数据模型、评分引擎、Reducer、存储层已迁移到 js/ 目录
+// 通过文件头部的 import 语句加载
+// 保留以下行号标记供参考，实际代码在：
+//   js/core/schema.js    → PRD_SECTIONS, SECTION_SCHEMAS, GUIDANCE_DATA
+//   js/core/scoring.js   → calculateCompleteness, isTemplate, getFieldProgress
+//   js/storage/repository.js → idbSaveProject, idbLoadProject, _storageSet
+//   js/state/actions.js  → ACTIONS
+//   js/state/reducer.js  → prdReducer, createInitialState
+//   js/ai/client.js      → callChatAPI
+//   js/ai/prompts.js     → buildChatPrompt, buildExtractPrompt
+//   js/ai/parser.js      → parseExtraction, forceShortMsg
 
-const SECTION_SCHEMAS = {
-  overview: {
-    label:'项目概况（立项五要素）',
-    fields:[
-      {key:'productName',label:'产品名称',required:true},
-      {key:'oneLiner',label:'一句话定位',required:true},
-      {key:'targetUsers',label:'目标用户群',required:true},
-      {key:'valueProposition',label:'核心价值主张',required:true,hint:'公式：使[用户]能够[做某事]从而[获得收益]'}
-    ],
-    arrayFields:[]
-  },
-  goals: {
-    label:'业务目标与成功指标',
-    fields:[],
-    arrayFields:[{key:'items',label:'业务目标',itemFields:[
-      {key:'goal',label:'业务目标',required:true},{key:'kpi',label:'KPI指标',required:true},{key:'measurement',label:'测量方法',required:true}
-    ]}]
-  },
-  users: {
-    label:'用户与干系人分析',
-    fields:[
-      {key:'stakeholders',label:'干系人地图'},{key:'validatedPainPoints',label:'已验证痛点'}
-    ],
-    arrayFields:[{key:'personas',label:'用户画像',itemFields:[
-      {key:'name',label:'名称与角色',required:true},{key:'scenario',label:'使用场景',required:true},
-      {key:'painPoints',label:'痛点',required:true},{key:'motivations',label:'动机',required:true}
-    ]}]
-  },
-  competition: {
-    label:'竞品分析',
-    fields:[{key:'differentiation',label:'核心差异化'},{key:'marketPosition',label:'市场定位'}],
-    arrayFields:[
-      {key:'directCompetitors',label:'直接竞品',itemFields:[{key:'name',label:'名称',required:true},{key:'strengths',label:'优势'},{key:'weaknesses',label:'劣势'}]},
-      {key:'indirectCompetitors',label:'间接竞品',itemFields:[{key:'name',label:'名称',required:true},{key:'strengths',label:'优势'},{key:'weaknesses',label:'劣势'}]}
-    ]
-  },
-  alternatives: {
-    label:'替代方案与权衡',
-    fields:[{key:'tradeOffs',label:'权衡分析'}],
-    arrayFields:[{key:'options',label:'方案',itemFields:[
-      {key:'name',label:'方案名称',required:true},{key:'pros',label:'优势',required:true},
-      {key:'cons',label:'劣势',required:true},{key:'decision',label:'决策理由'}
-    ]}]
-  },
-  scenarios: {
-    label:'场景与用户旅程',
-    fields:[{key:'exceptionPaths',label:'异常路径'}],
-    arrayFields:[{key:'items',label:'核心场景',itemFields:[
-      {key:'trigger',label:'触发条件',required:true},{key:'steps',label:'步骤',required:true},{key:'expectedResult',label:'期望结果',required:true}
-    ]}]
-  },
-  requirements: {
-    label:'功能需求',
-    fields:[],
-    arrayFields:[{key:'items',label:'功能需求',itemFields:[
-      {key:'title',label:'需求标题',required:true},{key:'desc',label:'描述',required:true},
-      {key:'priority',label:'优先级',required:true,hint:'P0/P1/P2'},
-      {key:'kanoType',label:'KANO分类',hint:'基本型/期望型/兴奋型'},
-      {key:'userStory',label:'用户故事',required:true},{key:'acceptanceCriteria',label:'验收标准',required:true}
-    ]}]
-  },
-  nonfunctional: {
-    label:'非功能需求',
-    fields:[],
-    arrayFields:[],
-    nfrCategories:[
-      {key:'performance',label:'性能'},{key:'security',label:'安全'},{key:'usability',label:'可用性'},
-      {key:'reliability',label:'可靠性'},{key:'scalability',label:'可扩展性'}
-    ],
-    nfrFields:[{key:'description',label:'描述',required:true},{key:'metrics',label:'指标',required:true}]
-  },
-  constraints: {
-    label:'约束与依赖',
-    fields:[
-      {key:'technical',label:'技术约束',required:true},{key:'business',label:'业务约束'},
-      {key:'dependencies',label:'外部依赖'},{key:'mitigations',label:'缓解措施'}
-    ],
-    arrayFields:[]
-  },
-  analytics: {
-    label:'数据埋点与分析',
-    fields:[{key:'dashboards',label:'数据看板'},{key:'privacyCompliance',label:'隐私合规'}],
-    arrayFields:[{key:'events',label:'埋点事件',itemFields:[
-      {key:'name',label:'事件名称',required:true},{key:'trigger',label:'触发条件',required:true},{key:'params',label:'参数'}
-    ]}]
-  },
-  timeline: {
-    label:'里程碑与资源规划',
-    fields:[{key:'resources',label:'资源规划'},{key:'budget',label:'预算'}],
-    arrayFields:[{key:'milestones',label:'里程碑',itemFields:[
-      {key:'name',label:'名称',required:true},{key:'date',label:'日期',required:true},{key:'deliverables',label:'交付物',required:true}
-    ]}]
-  },
-  risks: {
-    label:'风险评估与缓解',
-    fields:[{key:'contingencyPlan',label:'应急预案'}],
-    arrayFields:[{key:'risks',label:'风险',itemFields:[
-      {key:'description',label:'风险描述',required:true},{key:'probability',label:'概率',hint:'高/中/低'},
-      {key:'impact',label:'影响',hint:'高/中/低'},{key:'mitigation',label:'缓解措施',required:true},{key:'owner',label:'负责人'}
-    ]}]
-  },
-  acceptance: {
-    label:'验收标准与成功标准',
-    fields:[{key:'successCriteriaMapping',label:'成功标准映射'}],
-    arrayFields:[{key:'scenarios',label:'验收场景',itemFields:[
-      {key:'text',label:'场景描述(Given-When-Then)',required:true}
-    ]}]
-  }
-};
-
-// ============================================================
-// SECTION 3: DATA MODEL
-// ============================================================
-
-function createEmptyPRD() {
-  return {
-    overview: {productName:'',oneLiner:'',targetUsers:'',valueProposition:''},
-    goals: {items:[]},
-    users: {personas:[],stakeholders:'',validatedPainPoints:''},
-    competition: {directCompetitors:[],indirectCompetitors:[],differentiation:'',marketPosition:''},
-    alternatives: {options:[],tradeOffs:''},
-    scenarios: {items:[],exceptionPaths:''},
-    requirements: {items:[]},
-    nonfunctional: {
-      performance:{description:'',metrics:''},
-      security:{description:'',metrics:''},
-      usability:{description:'',metrics:''},
-      reliability:{description:'',metrics:''},
-      scalability:{description:'',metrics:''}
-    },
-    constraints: {technical:'',business:'',dependencies:'',mitigations:''},
-    analytics: {events:[],dashboards:'',privacyCompliance:''},
-    timeline: {milestones:[],resources:'',budget:''},
-    risks: {risks:[],contingencyPlan:''},
-    acceptance: {scenarios:[],successCriteriaMapping:''}
-  };
-}
-
-function createSamplePRD() {
-  return {
-    overview:{productName:'智能办公助手',oneLiner:'面向职场白领的AI办公效率提升工具',targetUsers:'25-40岁职场白领，需要处理大量文档和会议纪要，追求工作效率提升',valueProposition:'使职场白领能够通过AI辅助快速处理文档和会议纪要，从而每天节省1小时的重复性工作'},
-    goals:{items:[{id:'g1',goal:'提升文档处理效率',kpi:'文档处理时间',measurement:'对比使用前后的处理时间，目标降低50%'},{id:'g2',goal:'提高用户留存',kpi:'7日留存率',measurement:'追踪首次使用后7日回访率，目标达到40%'}]},
-    users:{personas:[{id:'p1',name:'李明（市场经理）',scenario:'每周需要处理5+份会议纪要并生成行动项',painPoints:'会议纪要整理耗时，行动项经常遗漏',motivations:'希望AI自动提取关键信息和行动项'}],stakeholders:'内部：产品团队、技术团队\n外部：企业IT部门（采购决策）',validatedPainPoints:'用户访谈(N=20)：75%表示会议纪要整理是最耗时的行政工作'},
-    competition:{directCompetitors:[{id:'c1',name:'飞书文档',strengths:'生态整合好，团队协作强',weaknesses:'PRD模板少，无引导'},{id:'c2',name:'Notion',strengths:'灵活度高，模板丰富',weaknesses:'无中文引导，学习曲线陡'}],indirectCompetitors:[{id:'c3',name:'Word/Excel',strengths:'普及率高，无学习成本',weaknesses:'无结构化引导，质量依赖个人经验'}],differentiation:'AI辅助+科学方法论引导+完整度评分，降低PRD撰写门槛',marketPosition:'面向初中级PM的专业级PRD工具'},
-    alternatives:{options:[{id:'o1',name:'方案A：纯前端单文件',pros:'无需服务器，双击即用，离线可用',cons:'无法多端同步，AI能力有限',decision:'选择此方案，MVP阶段验证核心流程最重要'},{id:'o2',name:'方案B：前后端分离',pros:'功能扩展性强，可多端同步',cons:'需要服务器，开发周期长'}],tradeOffs:'开发速度 vs 功能完整性：MVP优先速度，后续迭代补全功能'},
-    scenarios:{items:[{id:'s1',trigger:'会议结束后需要整理纪要',steps:'1.上传会议录音/文字→2.AI自动提取要点→3.编辑补充→4.生成行动项→5.分享给团队',expectedResult:'5分钟内生成结构化的会议纪要和行动项列表'}],exceptionPaths:'异常：录音质量差→提示手动输入关键信息\n异常：无法识别语言→支持手动选择语言'},
-    requirements:{items:[{id:'r1',reqId:'REQ-001',title:'AI会议纪要生成',desc:'上传会议录音或文字记录，AI自动提取要点和行动项',priority:'P0',status:'提议',userStory:'As a 市场经理, I want to AI自动生成会议纪要, so that 我可以节省整理时间',acceptanceCriteria:'Given 用户上传会议记录, When 点击生成, Then 输出包含要点和行动项的纪要',businessRules:'',order:0},{id:'r2',reqId:'REQ-002',title:'文档智能分类',desc:'自动识别文档类型并推荐处理模板',priority:'P1',status:'提议',userStory:'As a 白领, I want to 文档自动分类, so that 我可以快速找到处理方式',acceptanceCriteria:'Given 用户上传文档, When AI分析完成, Then 正确分类率>85%',businessRules:'',order:1}]},
-    nonfunctional:{performance:{description:'页面加载<3秒，AI处理响应<10秒',metrics:'LCP<2.5s, AI接口p99<10s'},security:{description:'用户数据加密存储，不上传原始录音',metrics:'本地AES加密，传输HTTPS'},usability:{description:'无需培训即可使用核心功能',metrics:'新用户首次完成率>70%'},reliability:{description:'离线状态下基础功能可用',metrics:'离线可用功能占比>60%'},scalability:{description:'支持同时处理多个文档',metrics:'并发处理能力≥5个文档'}},
-    constraints:{technical:'前端为主，AI能力依赖云端API',business:'需考虑数据隐私合规',dependencies:'AI API服务可用性',mitigations:'1. API不可用时降级为基础模板模式\n2. 数据隐私→所有敏感数据处理在本地完成'},
-    analytics:{events:[{id:'e1',name:'prd_section_complete',trigger:'用户完成一个板块填写',params:'section_key, completion_score, time_spent'},{id:'e2',name:'prd_export',trigger:'用户导出PRD文档',params:'format, total_score, section_count'},{id:'e3',name:'prd_guidance_click',trigger:'用户点击引导面板',params:'section_key, action_type'}],dashboards:'1. PRD完整度分布看板\n2. 板块完成耗时看板\n3. 用户留存漏斗',privacyCompliance:'仅采集使用行为数据，不上传PRD内容，符合个保法最小必要原则'},
-    timeline:{milestones:[{id:'m1',name:'MVP发布',date:'2026-06-01',deliverables:'核心PRD编辑+导出功能'},{id:'m2',name:'V1.0正式版',date:'2026-08-01',deliverables:'AI辅助+模板库+协作功能'}],resources:'前端开发 x1 (3个月), 产品经理 x1 (全程)',budget:'人力成本约XX万，服务器/工具约XX万/月'},
-    risks:{risks:[{id:'r1',description:'AI API服务不稳定导致功能不可用',probability:'中',impact:'高',mitigation:'设计降级方案，API不可用时切换到本地模板模式',owner:'技术负责人'},{id:'r2',description:'用户对PRD结构化引导接受度低',probability:'低',impact:'中',mitigation:'提供自由编辑模式作为备选，收集用户反馈迭代'}],contingencyPlan:'如果AI能力无法在MVP前稳定，先发布纯模板版本，AI功能作为V1.1迭代'},
-    acceptance:{scenarios:[{id:'a1',text:'Given 用户上传会议录音, When AI处理完成, Then 输出结构化纪要包含至少5个要点和3个行动项'},{id:'a2',text:'Given 新用户首次使用, When 完成引导流程, Then 能独立完成一次会议纪要生成'}],successCriteriaMapping:'KPI: 文档处理时间 → 目标: 降低50%\nKPI: 7日留存率 → 目标: 达到40%'}
-  };
-}
-
-function genId(prefix){return prefix+'_'+Date.now()+'_'+Math.random().toString(36).slice(2,7)}
-
-const ACTIONS={
-  UPDATE_FIELD:'UPDATE_FIELD',UPDATE_ITEM:'UPDATE_ITEM',ADD_ITEM:'ADD_ITEM',REMOVE_ITEM:'REMOVE_ITEM',
-  REORDER_ITEMS:'REORDER_ITEMS',IMPORT_REQS:'IMPORT_REQS',
-  CREATE_VERSION:'CREATE_VERSION',SWITCH_VERSION:'SWITCH_VERSION',DELETE_VERSION:'DELETE_VERSION',
-  RENAME_VERSION:'RENAME_VERSION',ADD_CHANGELOG:'ADD_CHANGELOG',
-  SET_STEP:'SET_STEP',TOGGLE_THEME:'TOGGLE_THEME',TOGGLE_SIDEBAR:'TOGGLE_SIDEBAR',
-  TOGGLE_GUIDANCE:'TOGGLE_GUIDANCE',OPEN_MODAL:'OPEN_MODAL',CLOSE_MODAL:'CLOSE_MODAL',
-  SET_NICKNAME:'SET_NICKNAME',ADD_TOAST:'ADD_TOAST',REMOVE_TOAST:'REMOVE_TOAST',
-  SET_API_KEY:'SET_API_KEY',SET_UI_FIELD:'SET_UI_FIELD',ADD_TODO:'ADD_TODO',REMOVE_TODO:'REMOVE_TODO',
-  LOAD_STATE:'LOAD_STATE',RESET_ALL:'RESET_ALL',UPDATE_NFR:'UPDATE_NFR',
-  CHAT_SEND:'CHAT_SEND',CHAT_RECEIVE:'CHAT_RECEIVE',CHAT_CLEAR:'CHAT_CLEAR',
-  CHAT_SET_LOADING:'CHAT_SET_LOADING',
-  UPDATE_ACCEPTANCE_SCENARIO:'UPDATE_ACCEPTANCE_SCENARIO',
-  ADD_ACCEPTANCE_SCENARIO:'ADD_ACCEPTANCE_SCENARIO',
-  REMOVE_ACCEPTANCE_SCENARIO:'REMOVE_ACCEPTANCE_SCENARIO',
-  SET_VIEW:'SET_VIEW',CREATE_PROJECT:'CREATE_PROJECT',UPDATE_PROJECT_META:'UPDATE_PROJECT_META',
-  SET_HOME_LOADING:'SET_HOME_LOADING',SET_HOME_STREAM:'SET_HOME_STREAM'
-};
-
-// ============================================================
-// SECTION 5: SCORING ENGINE
-// ============================================================
-
-function calculateCompleteness(prd) {
-  if(!prd) return {step1:0,step2:0,step3:0,step4:0,step5:0,step6:0,step7:0,step8:0,step9:0,step10:0,step11:0,step12:0,step13:0,total:0,percentage:0};
-  const s={};
-  const len=(v)=>(v||'').trim().length;
-
-  // Step 1: overview (4子项各1分 + valueProposition含"使...能够..."结构+1分)
-  s.step1=0;
-  const o=prd.overview||{};
-  if(len(o.productName)>1) s.step1+=1;
-  if(len(o.oneLiner)>5) s.step1+=1;
-  if(len(o.targetUsers)>5) s.step1+=1;
-  if(len(o.valueProposition)>5) s.step1+=1;
-  if(o.valueProposition&&(o.valueProposition.includes('使')||o.valueProposition.includes('能够'))) s.step1+=1;
-  s.step1=Math.min(5,s.step1);
-
-  // Step 2: goals (每个有效goal+kpi 1.5分，≥3个满分)
-  s.step2=0;
-  const goals=(prd.goals&&prd.goals.items)||[];
-  goals.forEach(g=>{if(len(g.goal)>5&&len(g.kpi)>5) s.step2+=1.5});
-  s.step2=Math.min(5,Math.round(s.step2*10)/10);
-
-  // Step 3: users (每完整画像1.5分 + 干系人1分 + 痛点来源1分)
-  s.step3=0;
-  const personas=(prd.users&&prd.users.personas)||[];
-  personas.forEach(p=>{
-    if(len(p.name)>1&&len(p.scenario)>5&&len(p.painPoints)>5&&len(p.motivations)>5) s.step3+=1.5;
-  });
-  if(len(prd.users&&prd.users.stakeholders)>5) s.step3+=1;
-  if(len(prd.users&&prd.users.validatedPainPoints)>5) s.step3+=1;
-  s.step3=Math.min(5,Math.round(s.step3*10)/10);
-
-  // Step 4: competition (直接竞品≥2个1分 + 差异化1分 + 市场定位1分 + 每个竞品有优劣势2分)
-  s.step4=0;
-  const comp=prd.competition||{};
-  const dc=comp.directCompetitors||[];
-  const ic=comp.indirectCompetitors||[];
-  if(dc.length>=2) s.step4+=1;
-  else if(dc.length>=1) s.step4+=0.5;
-  if(len(comp.differentiation)>10) s.step4+=1;
-  if(len(comp.marketPosition)>5) s.step4+=1;
-  dc.forEach(c=>{if(len(c.strengths)>3&&len(c.weaknesses)>3) s.step4+=0.5});
-  ic.forEach(c=>{if(len(c.strengths)>3||len(c.weaknesses)>3) s.step4+=0.25});
-  s.step4=Math.min(5,Math.round(s.step4*10)/10);
-
-  // Step 5: alternatives (每个方案有pros+cons 1.5分 + 有决策理由1分 + 权衡分析0.5分)
-  s.step5=0;
-  const alt=prd.alternatives||{};
-  const opts=alt.options||[];
-  opts.forEach(op=>{
-    if(len(op.pros)>3&&len(op.cons)>3) s.step5+=1.5;
-    else if(len(op.pros)>3||len(op.cons)>3) s.step5+=0.5;
-  });
-  const hasDecision=opts.some(op=>len(op.decision)>5);
-  if(hasDecision) s.step5+=1;
-  if(len(alt.tradeOffs)>5) s.step5+=0.5;
-  s.step5=Math.min(5,Math.round(s.step5*10)/10);
-
-  // Step 6: scenarios (每完整场景1分 + 异常路径1分)
-  s.step6=0;
-  const scens=(prd.scenarios&&prd.scenarios.items)||[];
-  scens.forEach(sc=>{if(len(sc.trigger)>3&&len(sc.steps)>10&&len(sc.expectedResult)>5) s.step6+=1});
-  if(len(prd.scenarios&&prd.scenarios.exceptionPaths)>10) s.step6+=1;
-  s.step6=Math.min(5,s.step6);
-
-  // Step 7: requirements (P0完整1分/个，P1 0.5分/个，有KANO分类额外0.5分/个)
-  s.step7=0;
-  const reqs=(prd.requirements&&prd.requirements.items)||[];
-  reqs.forEach(r=>{
-    const complete=len(r.title)>2&&len(r.desc)>5&&len(r.userStory)>10&&len(r.acceptanceCriteria)>10;
-    if(complete){s.step7+=(r.priority==='P0'?1:0.5)}
-    if(complete&&len(r.kanoType)>1) s.step7+=0.5;
-  });
-  s.step7=Math.min(5,Math.round(s.step7*10)/10);
-
-  // Step 8: nonfunctional (每类有效指标1分，≥3类)
-  s.step8=0;
-  const nfr=prd.nonfunctional||{};
-  ['performance','security','usability','reliability','scalability'].forEach(k=>{
-    const cat=nfr[k]||{};
-    if(len(cat.description)>10&&len(cat.metrics)>3) s.step8+=1;
-  });
-  s.step8=Math.min(5,s.step8);
-
-  // Step 9: constraints (每条有效约束+缓解措施1分)
-  s.step9=0;
-  const con=prd.constraints||{};
-  let conCount=0;
-  if(len(con.technical)>10) conCount++;
-  if(len(con.business)>10) conCount++;
-  if(len(con.dependencies)>10) conCount++;
-  s.step9=Math.min(5,Math.round(conCount*1.67*10)/10);
-  if(len(con.mitigations)>10&&conCount>0) s.step9=Math.min(5,s.step9+1);
-  else if(s.step9>0) s.step9=Math.max(0,s.step9-0.5);
-  s.step9=Math.min(5,Math.round(s.step9*10)/10);
-
-  // Step 10: analytics (events≥3个1分 + dashboards≥1个1分 + 隐私合规1分 + 参数完整2分)
-  s.step10=0;
-  const ana=prd.analytics||{};
-  const evts=ana.events||[];
-  if(evts.length>=3) s.step10+=1;
-  else if(evts.length>=1) s.step10+=0.5;
-  if(len(ana.dashboards)>5) s.step10+=1;
-  if(len(ana.privacyCompliance)>5) s.step10+=1;
-  evts.forEach(e=>{if(len(e.name)>2&&len(e.trigger)>3&&len(e.params)>3) s.step10+=0.3});
-  s.step10=Math.min(5,Math.round(s.step10*10)/10);
-
-  // Step 11: timeline (milestones≥2个1分 + resources≥1个1分 + 日期合理1分 + 交付物明确2分)
-  s.step11=0;
-  const tl=prd.timeline||{};
-  const ms=tl.milestones||[];
-  if(ms.length>=2) s.step11+=1;
-  else if(ms.length>=1) s.step11+=0.5;
-  if(len(tl.resources)>5) s.step11+=1;
-  ms.forEach(m=>{if(len(m.deliverables)>5) s.step11+=0.5; if(len(m.date)>5) s.step11+=0.25});
-  if(len(tl.budget)>3) s.step11+=0.5;
-  s.step11=Math.min(5,Math.round(s.step11*10)/10);
-
-  // Step 12: risks (risks≥2个1分 + 每个有mitigation 1分 + probability+impact 1分 + 应急预案1分)
-  s.step12=0;
-  const rsk=prd.risks||{};
-  const risks=rsk.risks||[];
-  if(risks.length>=2) s.step12+=1;
-  else if(risks.length>=1) s.step12+=0.5;
-  risks.forEach(r=>{
-    if(len(r.mitigation)>5) s.step12+=0.5;
-    if(len(r.probability)>0&&len(r.impact)>0) s.step12+=0.3;
-  });
-  if(len(rsk.contingencyPlan)>10) s.step12+=1;
-  s.step12=Math.min(5,Math.round(s.step12*10)/10);
-
-  // Step 13: acceptance (验收场景0.5分/条最多3分 + 成功标准映射2分)
-  s.step13=0;
-  const asc=(prd.acceptance&&prd.acceptance.scenarios)||[];
-  asc.forEach(a=>{if(len(a.text)>10) s.step13+=0.5});
-  s.step13=Math.min(3,s.step13);
-  if(len(prd.acceptance&&prd.acceptance.successCriteriaMapping)>10) s.step13+=2;
-  s.step13=Math.min(5,Math.round(s.step13*10)/10);
-
-  s.total=Math.round((s.step1+s.step2+s.step3+s.step4+s.step5+s.step6+s.step7+s.step8+s.step9+s.step10+s.step11+s.step12+s.step13)*10)/10;
-  s.percentage=Math.round(s.total/65*100);
-  return s;
-}
-
-// ============================================================
-// SECTION 6: REDUCER
-// ============================================================
-
-function createInitialState() {
-  const vid='v_default';
-  const sampleData=createSamplePRD();
-  return {
-    versions:[{id:vid,name:'智能办公助手',createdAt:new Date().toISOString(),changelog:[],description:'面向职场白领的AI办公效率提升工具',source:'sample',productName:'智能办公助手',updatedAt:new Date().toISOString()}],
-    activeVersionId:vid,
-    prdDataMap:{[vid]:sampleData},
-    scoresMap:{[vid]:calculateCompleteness(sampleData)},
-    chatHistories:{},
-    chatVersion:4,
-    ui:{currentStep:1,view:'home',theme:'light',sidebarCollapsed:false,guidanceVisible:true,activeModal:null,modalData:null,userNickname:'',lastSaved:null,toasts:[],apiKey:'',apiEndpoint:'https://open.bigmodel.cn/api/paas/v4/chat/completions',apiModel:'glm-4-flash',chatLoading:false,homeLoading:false,homeStreamText:'',todoList:[]}
-  };
-}
-
-function prdReducer(state,action) {
-  const p=action.payload||{};
-  let ns;// new state
-
-  function updatePRD(vid,updater) {
-    const oldData=state.prdDataMap[vid];
-    const newData=updater(oldData);
-    const newScores=calculateCompleteness(newData);
-    return {
-      ...state,
-      prdDataMap:{...state.prdDataMap,[vid]:newData},
-      scoresMap:{...state.scoresMap,[vid]:newScores},
-      versions:state.versions.map(v=>v.id===vid?{...v,updatedAt:new Date().toISOString(),productName:(newData.overview&&newData.overview.productName)||v.productName}:v)
-    };
-  }
-
-  switch(action.type){
-    case ACTIONS.UPDATE_FIELD:{
-      const{versionId,section,field,value}=p;
-      ns=updatePRD(versionId,d=>({...d,[section]:{...d[section],[field]:value}}));
-      break;
-    }
-    case ACTIONS.ADD_ITEM:{
-      const{versionId,section,field,item}=p;
-      ns=updatePRD(versionId,d=>{
-        const arr=d[section][field]||[];
-        return{...d,[section]:{...d[section],[field]:[...arr,{...item,id:genId(field.charAt(0))}]}};
-      });
-      break;
-    }
-    case ACTIONS.UPDATE_ITEM:{
-      const{versionId,section,field,index,data}=p;
-      ns=updatePRD(versionId,d=>{
-        const arr=[...(d[section][field]||[])];
-        arr[index]={...arr[index],...data};
-        return{...d,[section]:{...d[section],[field]:arr}};
-      });
-      break;
-    }
-    case ACTIONS.REMOVE_ITEM:{
-      const{versionId,section,field,index}=p;
-      ns=updatePRD(versionId,d=>{
-        const arr=[...(d[section][field]||[])];
-        arr.splice(index,1);
-        return{...d,[section]:{...d[section],[field]:arr}};
-      });
-      break;
-    }
-    case ACTIONS.REORDER_ITEMS:{
-      const{versionId,section,field,fromIdx,toIdx}=p;
-      ns=updatePRD(versionId,d=>{
-        const arr=[...(d[section][field]||[])];
-        const[moved]=arr.splice(fromIdx,1);
-        arr.splice(toIdx,0,moved);
-        return{...d,[section]:{...d[section],[field]:arr}};
-      });
-      break;
-    }
-    case ACTIONS.UPDATE_NFR:{
-      const{versionId,category,data}=p;
-      ns=updatePRD(versionId,d=>({
-        ...d,nonfunctional:{...d.nonfunctional,[category]:{...d.nonfunctional[category],...data}}
-      }));
-      break;
-    }
-    case ACTIONS.UPDATE_ACCEPTANCE_SCENARIO:{
-      const{versionId,index,text}=p;
-      ns=updatePRD(versionId,d=>{
-        const arr=[...d.acceptance.scenarios];
-        arr[index]={...arr[index],text};
-        return{...d,acceptance:{...d.acceptance,scenarios:arr}};
-      });
-      break;
-    }
-    case ACTIONS.ADD_ACCEPTANCE_SCENARIO:{
-      const{versionId}=p;
-      ns=updatePRD(versionId,d=>({
-        ...d,acceptance:{...d.acceptance,scenarios:[...(d.acceptance.scenarios||[]),{id:genId('a'),text:''}]}
-      }));
-      break;
-    }
-    case ACTIONS.REMOVE_ACCEPTANCE_SCENARIO:{
-      const{versionId,index}=p;
-      ns=updatePRD(versionId,d=>{
-        const arr=[...(d.acceptance.scenarios||[])];
-        arr.splice(index,1);
-        return{...d,acceptance:{...d.acceptance,scenarios:arr}};
-      });
-      break;
-    }
-    case ACTIONS.CREATE_VERSION:{
-      const nv={id:genId('v'),name:p.name||'v1.0',createdAt:new Date().toISOString(),changelog:[]};
-      const baseData=p.basedOn?JSON.parse(JSON.stringify(state.prdDataMap[p.basedOn]||createEmptyPRD())):createEmptyPRD();
-      ns={...state,versions:[...state.versions,nv],activeVersionId:nv.id,prdDataMap:{...state.prdDataMap,[nv.id]:baseData},scoresMap:{...state.scoresMap,[nv.id]:calculateCompleteness(baseData)}};
-      break;
-    }
-    case ACTIONS.SWITCH_VERSION:{
-      ns={...state,activeVersionId:p.versionId};
-      break;
-    }
-    case ACTIONS.DELETE_VERSION:{
-      if(state.versions.length<=1) return state;
-      const nv=state.versions.filter(v=>v.id!==p.versionId);
-      const nps={...state.prdDataMap};delete nps[p.versionId];
-      const nss={...state.scoresMap};delete nss[p.versionId];
-      const newActive=state.activeVersionId===p.versionId?nv[0].id:state.activeVersionId;
-      ns={...state,versions:nv,activeVersionId:newActive,prdDataMap:nps,scoresMap:nss};
-      break;
-    }
-    case ACTIONS.RENAME_VERSION:{
-      ns={...state,versions:state.versions.map(v=>v.id===p.versionId?{...v,name:p.name}:v)};
-      break;
-    }
-    case ACTIONS.ADD_CHANGELOG:{
-      ns={...state,versions:state.versions.map(v=>v.id===p.versionId?{...v,changelog:[...(v.changelog||[]),{time:new Date().toISOString(),user:state.ui.userNickname||'匿名',action:p.action}]}:v)};
-      break;
-    }
-    case ACTIONS.IMPORT_REQS:{
-      ns=updatePRD(p.versionId,d=>({...d,requirements:{items:p.items}}));
-      break;
-    }
-    case ACTIONS.SET_STEP: ns={...state,ui:{...state.ui,currentStep:p.step}}; break;
-    case ACTIONS.TOGGLE_THEME:{
-      const t=state.ui.theme==='light'?'dark':'light';
-      ns={...state,ui:{...state.ui,theme:t}};
-      break;
-    }
-    case ACTIONS.TOGGLE_SIDEBAR: ns={...state,ui:{...state.ui,sidebarCollapsed:!state.ui.sidebarCollapsed}}; break;
-    case ACTIONS.TOGGLE_GUIDANCE: ns={...state,ui:{...state.ui,guidanceVisible:!state.ui.guidanceVisible}}; break;
-    case ACTIONS.OPEN_MODAL: ns={...state,ui:{...state.ui,activeModal:p.name,modalData:p.data||null}}; break;
-    case ACTIONS.CLOSE_MODAL: ns={...state,ui:{...state.ui,activeModal:null,modalData:null}}; break;
-    case ACTIONS.SET_NICKNAME: ns={...state,ui:{...state.ui,userNickname:p.value}}; break;
-    case ACTIONS.ADD_TOAST: ns={...state,ui:{...state.ui,toasts:[...state.ui.toasts,{id:genId('t'),message:p.message,type:p.type||'info',ts:Date.now()}]}}; break;
-    case ACTIONS.REMOVE_TOAST: ns={...state,ui:{...state.ui,toasts:state.ui.toasts.filter(t=>t.id!==p.id)}}; break;
-    case ACTIONS.SET_API_KEY: ns={...state,ui:{...state.ui,apiKey:p.value}}; break;
-    case ACTIONS.SET_UI_FIELD: ns={...state,ui:{...state.ui,[p.field]:p.value}}; break;
-    case ACTIONS.ADD_TODO: ns={...state,ui:{...state.ui,todoList:[...state.ui.todoList,{id:genId('todo'),text:p.text}]}}; break;
-    case ACTIONS.REMOVE_TODO: ns={...state,ui:{...state.ui,todoList:state.ui.todoList.filter(t=>t.id!==p.id)}}; break;
-    case ACTIONS.LOAD_STATE: ns={...p.state}; break;
-    case ACTIONS.RESET_ALL: ns=createInitialState(); break;
-    case ACTIONS.CHAT_SEND:{
-      const{versionId,sectionKey,text}=p;
-      const hist=state.chatHistories||{};
-      const verHist=hist[versionId]||{};
-      const msgs=verHist[sectionKey]||[];
-      ns={...state,chatHistories:{...hist,[versionId]:{...verHist,[sectionKey]:[...msgs,{role:'user',text,ts:Date.now()}]}}};
-      break;
-    }
-    case ACTIONS.CHAT_RECEIVE:{
-      const{versionId,sectionKey,text,partial}=p;
-      const hist=state.chatHistories||{};
-      const verHist=hist[versionId]||{};
-      const msgs=[...(verHist[sectionKey]||[])];
-      if(partial&&msgs.length>0&&msgs[msgs.length-1].role==='assistant'){
-        msgs[msgs.length-1]={...msgs[msgs.length-1],text:msgs[msgs.length-1].text+text};
-      }else{
-        msgs.push({role:'assistant',text,ts:Date.now()});
-      }
-      ns={...state,chatHistories:{...hist,[versionId]:{...verHist,[sectionKey]:msgs}}};
-      break;
-    }
-    case ACTIONS.CHAT_CLEAR:{
-      const{versionId,sectionKey}=p;
-      const hist=state.chatHistories||{};
-      const verHist=hist[versionId]||{};
-      ns={...state,chatHistories:{...hist,[versionId]:{...verHist,[sectionKey]:[]}}};
-      break;
-    }
-case ACTIONS.CHAT_SET_LOADING: ns={...state,ui:{...state.ui,chatLoading:p.value}}; break;
-    case ACTIONS.SET_VIEW: ns={...state,ui:{...state.ui,view:p.view,currentStep:p.view==='editor'?1:state.ui.currentStep}}; break;
-    case ACTIONS.CREATE_PROJECT:{
-      const npv={id:genId('v'),name:p.name||'新项目',createdAt:new Date().toISOString(),changelog:[],description:p.description||'',source:p.source||'manual',productName:p.name||'新项目',updatedAt:new Date().toISOString()};
-      const npd=p.prdData||createEmptyPRD();
-      ns={...state,versions:[...state.versions,npv],activeVersionId:npv.id,prdDataMap:{...state.prdDataMap,[npv.id]:npd},scoresMap:{...state.scoresMap,[npv.id]:calculateCompleteness(npd)},ui:{...state.ui,view:'editor',currentStep:1}};
-      break;
-    }
-    case ACTIONS.UPDATE_PROJECT_META:{
-      ns={...state,versions:state.versions.map(v=>v.id===p.versionId?{...v,...(p.name&&{name:p.name}),...(p.description&&{description:p.description}),...(p.productName&&{productName:p.productName})}:v)};
-      break;
-    }
-    case ACTIONS.SET_HOME_LOADING: ns={...state,ui:{...state.ui,homeLoading:p.value}}; break;
-    case ACTIONS.SET_HOME_STREAM: ns={...state,ui:{...state.ui,homeStreamText:p.text}}; break;
-    default: return state;
-  }
-  return ns;
-}
+// --- SKIP TO SECTION 7 ---
 
 // ============================================================
 // SECTION 7: CONTEXT + PROVIDER
@@ -801,58 +108,119 @@ case ACTIONS.CHAT_SET_LOADING: ns={...state,ui:{...state.ui,chatLoading:p.value}
 
 const PRDContext = createContext();
 
-// Detect if localStorage is available (Edge Tracking Prevention may block it)
-const _storageOk=(()=>{try{const k='_prd_test';localStorage.setItem(k,'1');localStorage.removeItem(k);return true;}catch(e){return false;}})();
-function _storageGet(k){try{return _storageOk?localStorage.getItem(k):null;}catch(e){return null;}}
-function _storageSet(k,v){try{if(_storageOk)localStorage.setItem(k,v);}catch(e){}}
+// [存储函数已迁移到 js/storage/repository.js]
+// _storageGet, _storageSet, idbSaveProject 等通过模块导入提供
 
 function PRDProvider({children}){
   const[state,dispatch]=useReducer(prdReducer,null,()=>{
-    const s=_storageGet('prd_copilot_v2');
-    if(s){try{
-      const parsed=JSON.parse(s);
+    const def=createInitialState();
+    // 优先从新格式 meta 加载
+    const metaRaw=_storageGet('prd_copilot_meta');
+    if(metaRaw){try{
+      const meta=JSON.parse(metaRaw);
+      if(meta&&meta.versions){
+        const ui={...def.ui,...(meta.ui||{}),toasts:[],view:'home'};
+        // 强制升级旧模型
+        if(!ui.apiModel||ui.apiModel==='glm-4-flash'||ui.apiModel==='glm-5.1')ui.apiModel='glm-4-airx';
+        return{
+          versions:meta.versions,
+          activeVersionId:meta.activeVersionId||def.activeVersionId,
+          prdDataMap:{},
+          scoresMap:{},
+          chatHistories:{},
+          chatVersion:meta.chatVersion||7,
+          ui,
+          _needsMigration:false
+        };
+      }
+    }catch(e){}}
+
+    // 兼容：从旧格式 prd_copilot_v2 迁移
+    const oldRaw=_storageGet('prd_copilot_v2');
+    if(oldRaw){try{
+      const parsed=JSON.parse(oldRaw);
       if(parsed&&parsed.versions){
-        const def=createInitialState();
         parsed.ui={...def.ui,...parsed.ui};
-        if(!parsed.ui.apiKey)parsed.ui.apiKey=def.ui.apiKey;
-        if(!parsed.ui.apiEndpoint)parsed.ui.apiEndpoint=def.ui.apiEndpoint;
-        if(!parsed.ui.apiModel)parsed.ui.apiModel=def.ui.apiModel;
         if(!parsed.chatHistories)parsed.chatHistories={};
-        // 聊天历史版本清理
-        if(!parsed.chatVersion||parsed.chatVersion<2){
-          parsed.chatHistories={};
-          parsed.chatVersion=2;
+        if(!parsed.chatVersion||parsed.chatVersion<6){
+          parsed.chatHistories={};parsed.chatVersion=6;
         }
-        // V3→V4 迁移：项目元数据增强 + 首页视图
-        if(!parsed.chatVersion||parsed.chatVersion<4){
-          parsed.chatVersion=4;
-          // 老版本条目补充元数据
-          if(parsed.versions){
-            parsed.versions=parsed.versions.map(v=>{
-              const prd=parsed.prdDataMap&&parsed.prdDataMap[v.id];
-              return {...v,
-                description:v.description||'',
-                source:v.source||(v.id==='v_default'?'sample':'manual'),
-                productName:v.productName||(prd&&prd.overview&&prd.overview.productName)||v.name,
-                updatedAt:v.updatedAt||v.createdAt||new Date().toISOString()
-              };
-            });
-          }
-          // V3 迁移：所有用户先进首页选项目
-          parsed.ui.view='home';
+        // v7: 强制升级模型到 glm-4-airx，清空旧对话历史
+        if(!parsed.chatVersion||parsed.chatVersion<7){
+          parsed.chatHistories={};parsed.chatVersion=7;
+          if(parsed.ui)(function(){if(parsed.ui.apiModel==='glm-4-flash'||!parsed.ui.apiModel||parsed.ui.apiModel==='glm-5.1')parsed.ui.apiModel='glm-4-airx';})();
         }
-        // 确保 ui 新字段存在
+        if(parsed.versions){
+          parsed.versions=parsed.versions.map(v=>{
+            const prd=parsed.prdDataMap&&parsed.prdDataMap[v.id];
+            return{...v,description:v.description||'',source:v.source||(v.id==='v_default'?'sample':'manual'),productName:v.productName||(prd&&prd.overview&&prd.overview.productName)||v.name,updatedAt:v.updatedAt||v.createdAt||new Date().toISOString()};
+          });
+        }
+        parsed.ui.view='home';
         if(parsed.ui.homeLoading===undefined)parsed.ui.homeLoading=false;
         if(parsed.ui.homeStreamText===undefined)parsed.ui.homeStreamText='';
+        if(parsed.ui.homeDraft===undefined)parsed.ui.homeDraft='';
+        if(parsed.ui.homeDecomposed===undefined)parsed.ui.homeDecomposed=null;
+        parsed._needsMigration=true;
         return parsed;
       }
     }catch(e){}}
-    return createInitialState();
+
+    return def;
   });
 
+  // 启动后：从 config.json 加载 API 配置（优先于 localStorage）
+  useEffect(()=>{
+    fetch('config.json').then(r=>r.ok?r.json():null).then(cfg=>{
+      if(!cfg)return;
+      if(cfg.apiKey)dispatch({type:ACTIONS.SET_API_KEY,payload:{value:cfg.apiKey}});
+      if(cfg.apiEndpoint)dispatch({type:ACTIONS.SET_UI_FIELD,payload:{field:'apiEndpoint',value:cfg.apiEndpoint}});
+      if(cfg.apiModel)dispatch({type:ACTIONS.SET_UI_FIELD,payload:{field:'apiModel',value:cfg.apiModel}});
+    }).catch(()=>{});
+  },[]);
+
+  // 启动后：加载全部分数 + 处理迁移
+  useEffect(()=>{
+    if(state._needsMigration){
+      // 旧数据迁移到 IndexedDB
+      const prdDataMap=state.prdDataMap||{};
+      const scoresMap=state.scoresMap||{};
+      const chatHistories=state.chatHistories||{};
+      const vids=Object.keys(prdDataMap);
+      vids.forEach(vid=>{
+        idbSaveProject(vid,{id:vid,prdData:prdDataMap[vid],scores:scoresMap[vid]||calculateCompleteness(prdDataMap[vid]),chatHistory:chatHistories[vid]||{},updatedAt:new Date().toISOString()});
+      });
+      // 保存 meta 到 localStorage
+      _storageSet('prd_copilot_meta',JSON.stringify({versions:state.versions,activeVersionId:state.activeVersionId,chatVersion:state.chatVersion,ui:state.ui}));
+      _storageSet('prd_copilot_migrated','1');
+      dispatch({type:ACTIONS.MIGRATION_DONE});
+    }else{
+      // 正常启动：从 IndexedDB 加载全部分数
+      idbLoadAllScores().then(scoresMap=>{
+        if(Object.keys(scoresMap).length>0){
+          dispatch({type:ACTIONS.INIT_SCORES,payload:{scoresMap}});
+        }
+      });
+      // 如果有活跃项目且 prdDataMap 为空，从 IDB 加载
+      const avid=state.activeVersionId;
+      if(avid&&!state.prdDataMap[avid]){
+        idbLoadProject(avid).then(rec=>{
+          if(rec)dispatch({type:ACTIONS.LOAD_PROJECT_DATA,payload:{versionId:avid,prdData:rec.prdData,scores:rec.scores,chatHistory:rec.chatHistory}});
+        });
+      }
+    }
+  },[]);
+
+  // 自动保存：分层（meta → localStorage，活跃项目 → IndexedDB）
   useEffect(()=>{
     const timer=setTimeout(()=>{
-      try{_storageSet('prd_copilot_v2',JSON.stringify(state));}catch(e){}
+      // Tier 1: meta → localStorage
+      _storageSet('prd_copilot_meta',JSON.stringify({versions:state.versions,activeVersionId:state.activeVersionId,chatVersion:state.chatVersion,ui:state.ui}));
+      // Tier 2: 活跃项目 → IndexedDB
+      const avid=state.activeVersionId;
+      if(avid&&state.prdDataMap[avid]){
+        idbSaveProject(avid,{id:avid,prdData:state.prdDataMap[avid],scores:state.scoresMap[avid],chatHistory:state.chatHistories[avid]||{},updatedAt:new Date().toISOString()});
+      }
     },1000);
     return()=>clearTimeout(timer);
   },[state]);
@@ -976,16 +344,9 @@ function exportCSV(items){
   saveAs(blob,'requirements.csv');
 }
 
-function getScoreLevel(total){
-  if(total>=49)return{label:'优秀',color:'text-green-600 dark:text-green-400',bg:'bg-green-50 dark:bg-green-900/30'};
-  if(total>=33)return{label:'良好',color:'text-blue-600 dark:text-blue-400',bg:'bg-blue-50 dark:bg-blue-900/30'};
-  if(total>=16)return{label:'待完善',color:'text-yellow-600 dark:text-yellow-400',bg:'bg-yellow-50 dark:bg-yellow-900/30'};
-  return{label:'极低',color:'text-red-600 dark:text-red-400',bg:'bg-red-50 dark:bg-red-900/30'};
-}
-
 function generateAIQuestions(sectionKey,prdData){
   const g=GUIDANCE_DATA[sectionKey];
-  if(!g)return[];
+  if(!g||!prdData)return[];
   const filled=[];
   const section=prdData[sectionKey]||{};
   Object.entries(section).forEach(([k,v])=>{
@@ -993,313 +354,6 @@ function generateAIQuestions(sectionKey,prdData){
     else if(Array.isArray(v)&&v.length>0) filled.push(k);
   });
   return g.questions.slice(0,5).map(q=>({text:q,fromCurrent:filled.length>2}));
-}
-
-// ============================================================
-// SECTION 7B: AI CHAT ENGINE
-// ============================================================
-
-function buildSystemPrompt(sectionKey,prdData){
-  const schema=SECTION_SCHEMAS[sectionKey];
-  if(!schema)return '';
-  const sec=SECTIONS.find(s=>s.key===sectionKey);
-  let fieldDesc='';
-  if(schema.fields&&schema.fields.length>0){
-    fieldDesc=schema.fields.map(f=>`- ${f.label}(${f.key})${f.required?' [必填]':''}${f.hint?' 提示:'+f.hint:''}`).join('\n');
-  }
-  if(schema.arrayFields&&schema.arrayFields.length>0){
-    schema.arrayFields.forEach(af=>{
-      fieldDesc+=`\n- ${af.label}(${af.key}): 数组类型，每项包含: ${af.itemFields.map(f=>f.label+'('+f.key+')').join(', ')}`;
-    });
-  }
-  if(schema.nfrCategories){
-    fieldDesc+=`\n- 非功能需求分类: ${schema.nfrCategories.map(c=>c.label+'('+c.key+')').join(', ')}`;
-    fieldDesc+=`\n- 每类包含字段: ${schema.nfrFields.map(f=>f.label+'('+f.key+')').join(', ')}`;
-  }
-  const currentData=JSON.stringify(prdData[sectionKey]||{},null,2).substring(0,1500);
-  return `你是资深产品经理教练"小搭"，正在帮助用户填写PRD的【${sec?sec.name:sectionKey}】板块。
-
-## 该板块的字段结构
-${fieldDesc||'（无特定字段）'}
-
-## 当前已填写的数据
-${currentData}
-
-## 你的行为准则
-1. 每次只问一个问题，优先问空的且最重要的字段
-2. 从用户回答中提取信息，用自然语言确认你理解了
-3. 如果用户回答包含多个字段的信息，全部提取
-4. 语气专业但友好，像同事聊天，不要说教
-5. 不要重复已经填写好的字段
-6. 当所有关键字段填写完毕，给出总结
-
-## 严格回复格式
-你的回复必须包含两部分，用 ---DATA--- 分隔：
-第一部分：对话内容（用户看到的文字）
-第二部分：JSON数据（用于自动填表）
-
-JSON格式：
-- 简单字段：{"updates":{"field1":"value1","field2":"value2"}}
-- 数组追加：{"addItems":{"items":[{"goal":"...","kpi":"...","measurement":"..."}]}}
-- 非功能需求：{"nfrUpdates":{"performance":{"description":"...","metrics":"..."}}}
-- 可同时包含updates和addItems和nfrUpdates
-
-示例：
-太好了！"智能办公助手"这个名字很清晰。我来帮你填写。你的目标用户是谁呢？
-
----DATA---
-{"updates":{"productName":"智能办公助手"}}
-如果无法提取到任何字段数据，回复中不要包含 ---DATA--- 部分。`;
-}
-
-function parseExtraction(aiText){
-  const delimiter='---DATA---';
-  if(!aiText.includes(delimiter))return{message:aiText,actions:[],systemNote:''};
-  const parts=aiText.split(delimiter);
-  const message=parts[0].trim();
-  let dataStr=parts.slice(1).join(delimiter).trim();
-  // 去掉可能的 markdown 代码块标记
-  dataStr=dataStr.replace(/^```json?\n?/,'').replace(/\n?```$/,'').trim();
-  let parsed;
-  try{parsed=JSON.parse(dataStr);}catch(e){return{message,actions:[],systemNote:''};}
-  const actions=[];
-  const filledFields=[];
-  if(parsed.updates){
-    Object.entries(parsed.updates).forEach(([field,value])=>{
-      if(typeof value==='string'&&value.trim()){
-        actions.push({type:'UPDATE_FIELD',field,value:value.trim()});
-        filledFields.push(field);
-      }
-    });
-  }
-  if(parsed.addItems){
-    Object.entries(parsed.addItems).forEach(([field,items])=>{
-      if(Array.isArray(items)){
-        items.forEach(item=>{
-          if(item&&typeof item==='object')actions.push({type:'ADD_ITEM',field,item});
-        });
-        filledFields.push(field+'['+items.length+'项]');
-      }
-    });
-  }
-  if(parsed.nfrUpdates){
-    Object.entries(parsed.nfrUpdates).forEach(([category,data])=>{
-      if(data&&typeof data==='object')actions.push({type:'UPDATE_NFR',category,data});
-      filledFields.push(category);
-    });
-  }
-  const systemNote=filledFields.length>0?'已自动填写: '+filledFields.join(', '):'';
-  return{message,actions,systemNote};
-}
-
-function buildDecomposePrompt(userDescription){
-  return `你是一位资深产品经理，正在帮助用户从零开始创建一份完整的PRD（产品需求文档）。
-
-用户提供了以下产品描述：
-"""
-${userDescription}
-"""
-
-你的任务是将这段描述分解为一份完整的PRD，涵盖以下13个板块。请严格按照以下JSON格式输出，不要输出任何其他文字或markdown标记：
-
-{
-  "overview": {
-    "productName": "产品名称",
-    "oneLiner": "一句话定位",
-    "targetUsers": "目标用户群体描述",
-    "valueProposition": "使[目标用户]能够[做某事]从而[获得收益]"
-  },
-  "goals": {
-    "items": [
-      {"goal": "业务目标", "kpi": "KPI指标", "measurement": "测量方法和目标值"}
-    ]
-  },
-  "users": {
-    "personas": [
-      {"name": "用户画像名称（角色）", "scenario": "典型使用场景", "painPoints": "核心痛点", "motivations": "使用动机"}
-    ],
-    "stakeholders": "干系人描述",
-    "validatedPainPoints": "已验证痛点"
-  },
-  "competition": {
-    "directCompetitors": [
-      {"name": "竞品名称", "strengths": "优势", "weaknesses": "劣势"}
-    ],
-    "indirectCompetitors": [
-      {"name": "替代方案", "strengths": "优势", "weaknesses": "劣势"}
-    ],
-    "differentiation": "核心差异化",
-    "marketPosition": "市场定位"
-  },
-  "alternatives": {
-    "options": [
-      {"name": "方案名称", "pros": "优势", "cons": "劣势", "decision": "决策理由"}
-    ],
-    "tradeOffs": "权衡分析"
-  },
-  "scenarios": {
-    "items": [
-      {"trigger": "触发条件", "steps": "步骤描述", "expectedResult": "期望结果"}
-    ],
-    "exceptionPaths": "异常路径"
-  },
-  "requirements": {
-    "items": [
-      {"reqId": "REQ-001", "title": "需求标题", "desc": "描述", "priority": "P0", "status": "提议", "userStory": "As a..., I want..., so that...", "acceptanceCriteria": "Given...When...Then...", "businessRules": "", "kanoType": "期望型"}
-    ]
-  },
-  "nonfunctional": {
-    "performance": {"description": "性能要求", "metrics": "量化指标"},
-    "security": {"description": "安全要求", "metrics": "量化指标"},
-    "usability": {"description": "可用性要求", "metrics": "量化指标"},
-    "reliability": {"description": "可靠性要求", "metrics": "量化指标"},
-    "scalability": {"description": "可扩展性要求", "metrics": "量化指标"}
-  },
-  "constraints": {
-    "technical": "技术约束",
-    "business": "业务约束",
-    "dependencies": "外部依赖",
-    "mitigations": "缓解措施"
-  },
-  "analytics": {
-    "events": [
-      {"name": "事件名称", "trigger": "触发条件", "params": "参数"}
-    ],
-    "dashboards": "数据看板需求",
-    "privacyCompliance": "隐私合规"
-  },
-  "timeline": {
-    "milestones": [
-      {"name": "里程碑", "date": "YYYY-MM-DD", "deliverables": "交付物"}
-    ],
-    "resources": "资源规划",
-    "budget": "预算估算"
-  },
-  "risks": {
-    "risks": [
-      {"description": "风险描述", "probability": "中", "impact": "高", "mitigation": "缓解措施", "owner": "负责人"}
-    ],
-    "contingencyPlan": "应急预案"
-  },
-  "acceptance": {
-    "scenarios": [
-      {"text": "Given [前置条件], When [操作], Then [预期结果]"}
-    ],
-    "successCriteriaMapping": "成功标准映射"
-  }
-}
-
-要求：
-1. 基于用户描述尽可能填充所有字段，未提及的根据PM专业判断合理推断
-2. goals至少2个，users至少1个画像，requirements至少3个（含P0和P1），scenarios至少2个
-3. 所有内容用中文
-4. 只输出JSON，不要输出任何其他文字`;
-}
-
-function parseDecomposeResult(rawText){
-  let text=rawText.trim();
-  text=text.replace(/^\x60\x60\x60json?\n?/,'').replace(/\n?\x60\x60\x60$/,'').trim();
-  let parsed;
-  try{parsed=JSON.parse(text);}catch(e){
-    const m=text.match(/\{[\s\S]*\}/);
-    if(m){try{parsed=JSON.parse(m[0]);}catch(e2){return null;}}
-    return null;
-  }
-  if(!parsed||!parsed.overview)return null;
-  const empty=createEmptyPRD();
-  const result={};
-  for(const key of Object.keys(empty)){
-    if(parsed[key]&&typeof parsed[key]==='object'){result[key]={...empty[key],...parsed[key]};}else{result[key]=empty[key];}
-  }
-  // 确保数组项有ID
-  const ensureIds=(arr,prefix)=>{if(!Array.isArray(arr))return[];return arr.map(item=>({...item,id:item.id||genId(prefix)}));};
-  if(result.goals&&result.goals.items)result.goals.items=ensureIds(result.goals.items,'g');
-  if(result.users&&result.users.personas)result.users.personas=ensureIds(result.users.personas,'p');
-  if(result.competition){
-    if(result.competition.directCompetitors)result.competition.directCompetitors=ensureIds(result.competition.directCompetitors,'c');
-    if(result.competition.indirectCompetitors)result.competition.indirectCompetitors=ensureIds(result.competition.indirectCompetitors,'c');
-  }
-  if(result.alternatives&&result.alternatives.options)result.alternatives.options=ensureIds(result.alternatives.options,'o');
-  if(result.scenarios&&result.scenarios.items)result.scenarios.items=ensureIds(result.scenarios.items,'s');
-  if(result.requirements&&result.requirements.items)result.requirements.items=ensureIds(result.requirements.items,'r');
-  if(result.analytics&&result.analytics.events)result.analytics.events=ensureIds(result.analytics.events,'e');
-  if(result.timeline&&result.timeline.milestones)result.timeline.milestones=ensureIds(result.timeline.milestones,'m');
-  if(result.risks&&result.risks.risks)result.risks.risks=ensureIds(result.risks.risks,'rk');
-  if(result.acceptance&&result.acceptance.scenarios)result.acceptance.scenarios=ensureIds(result.acceptance.scenarios,'a');
-  return result;
-}
-
-async function callChatAPI(apiEndpoint,apiKey,apiModel,messages,onChunk,maxTokens){
-  const useStream=!!onChunk;
-  const resp=await fetch(apiEndpoint,{
-    method:'POST',
-    headers:{'Content-Type':'application/json','Authorization':'Bearer '+apiKey},
-    body:JSON.stringify({model:apiModel||'glm-4-flash',messages,max_tokens:maxTokens||800,temperature:0.7,stream:useStream})
-  });
-  if(!resp.ok)throw new Error('API返回 '+resp.status+': '+resp.statusText);
-  if(!useStream){
-    const data=await resp.json();
-    return(data.choices&&data.choices[0]&&data.choices[0].message?data.choices[0].message.content:'');
-  }
-  // SSE streaming
-  const reader=resp.body.getReader();
-  const decoder=new TextDecoder();
-  let full='';
-  let buffer='';
-  while(true){
-    const{done,value}=await reader.read();
-    if(done)break;
-    buffer+=decoder.decode(value,{stream:true});
-    const lines=buffer.split('\n');
-    buffer=lines.pop()||'';
-    for(const line of lines){
-      const trimmed=line.trim();
-      if(!trimmed||!trimmed.startsWith('data:'))continue;
-      const dataStr=trimmed.slice(5).trim();
-      if(dataStr==='[DONE]')continue;
-      try{
-        const json=JSON.parse(dataStr);
-        const text=json.choices&&json.choices[0]&&json.choices[0].delta?json.choices[0].delta.content||'':'';
-        if(text){full+=text;onChunk(text);}
-      }catch(e){}
-    }
-  }
-  return full;
-}
-
-function getFieldProgress(sectionKey,prdData){
-  const schema=SECTION_SCHEMAS[sectionKey];
-  if(!schema)return{filled:0,total:0};
-  const section=prdData[sectionKey]||{};
-  let filled=0,total=0;
-  const len=(v)=>(v||'').trim().length;
-  if(schema.fields){
-    schema.fields.forEach(f=>{
-      total++;
-      if(len(section[f.key])>2)filled++;
-    });
-  }
-  if(schema.arrayFields){
-    schema.arrayFields.forEach(af=>{
-      const arr=section[af.key]||[];
-      if(arr.length>0){
-        const requiredFields=af.itemFields.filter(f=>f.required);
-        const completeItems=arr.filter(item=>requiredFields.every(f=>len(item[f.key])>1));
-        total+=Math.max(1,requiredFields.length);
-        filled+=Math.min(completeItems.length,requiredFields.length)>0?1:0;
-      }else{
-        total+=1;
-      }
-    });
-  }
-  if(schema.nfrCategories){
-    schema.nfrCategories.forEach(cat=>{
-      total++;
-      const d=(section[cat.key]||{}).description;
-      if(len(d)>5)filled++;
-    });
-  }
-  return{filled,total};
 }
 
 // ============================================================
@@ -1314,7 +368,7 @@ function ToastContainer(){
     }">
       <div className="flex items-center justify-between gap-3">
         <span>${t.message}</span>
-        <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_TOAST,payload:{id:t.id}})} className="opacity-70 hover:opacity-100 text-lg">&times;</button>
+        <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_TOAST,payload:{id:t.id}})} className="opacity-70 hover:opacity-100 text-lg">×</button>
       </div>
     </div>`)}
   </div>`;
@@ -1327,7 +381,7 @@ function Modal({isOpen,onClose,title,children,width}){
     <div className="relative bg-white dark:bg-surface-dark rounded-2xl shadow-2xl animate-fadeIn ${width||'max-w-2xl'} w-full max-h-[90vh] flex flex-col" onClick=${e=>e.stopPropagation()}>
       <div className="flex items-center justify-between px-6 py-4 border-b border-bdr dark:border-bdr-dark">
         <h2 className="text-lg font-semibold">${title}</h2>
-        <button onClick=${onClose} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 text-2xl leading-none">&times;</button>
+        <button onClick=${onClose} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 text-2xl leading-none">×</button>
       </div>
       <div className="overflow-y-auto p-6 scrollbar-thin">${children}</div>
     </div>
@@ -1342,7 +396,7 @@ function Btn({onClick,children,variant,size,disabled,className}){
   return html`<button onClick=${onClick} disabled=${disabled} className=${cn}>${children}</button>`;
 }
 
-function InputField({label,value,onChange,placeholder,multiline,rows,highlightKey}){
+function InputField({label,value,onChange,placeholder,multiline,rows,highlightKey,type}){
   const ref=useRef(null);
   const prevLen=useRef((value||'').length);
   useEffect(()=>{
@@ -1357,7 +411,7 @@ function InputField({label,value,onChange,placeholder,multiline,rows,highlightKe
   return html`<div className="mb-3">
     ${label&&html`<label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">${label}</label>`}
     ${multiline?html`<textarea ref=${ref} value=${value} onChange=${e=>onChange(e.target.value)} placeholder=${placeholder||''} rows=${rows||3} className=${cls} />`
-    :html`<input ref=${ref} type="text" value=${value} onChange=${e=>onChange(e.target.value)} placeholder=${placeholder||''} className=${cls} />`}
+    :html`<input ref=${ref} type=${type||'text'} value=${value} onChange=${e=>onChange(e.target.value)} placeholder=${placeholder||''} className=${cls} />`}
   </div>`;
 }
 
@@ -1380,7 +434,7 @@ function TopBar(){
       <span className="text-xs text-gray-400 hidden sm:inline">· 需求搭子</span>
     </div>
     <div className="h-6 w-px bg-border dark:bg-border-dark mx-1" />
-    <select value=${activeVersionId} onChange=${e=>dispatch({type:ACTIONS.SWITCH_VERSION,payload:{versionId:e.target.value}})}
+    <select value=${activeVersionId} onChange=${e=>{const vid=e.target.value;dispatch({type:ACTIONS.SWITCH_VERSION,payload:{versionId:vid}});if(!state.prdDataMap[vid]){idbLoadProject(vid).then(rec=>{if(rec)dispatch({type:ACTIONS.LOAD_PROJECT_DATA,payload:{versionId:vid,prdData:rec.prdData,scores:rec.scores,chatHistory:rec.chatHistory}});});}}}
       className="text-sm border border-bdr dark:border-bdr-dark rounded-lg px-2 py-1 bg-white dark:bg-navy dark:text-navy-light outline-none">
       ${versions.map(v=>html`<option key=${v.id} value=${v.id}>${v.name}</option>`)}
     </select>
@@ -1472,7 +526,7 @@ function Step2_Goals(){
     </div>
     ${items.length===0&&html`<div className="text-center py-8 text-gray-400 text-sm">暂无目标，点击上方按钮添加</div>`}
     ${items.map((g,i)=>html`<div key=${g.id} className="border border-bdr dark:border-bdr-dark rounded-xl p-4 space-y-3 relative">
-      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'goals',field:'items',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">&times;</button>
+      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'goals',field:'items',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">×</button>
       <${InputField} label="业务目标" value=${g.goal} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'goals',field:'items',index:i,data:{goal:v}}})} placeholder="例如：提升用户留存率" />
       <${InputField} label="KPI指标" value=${g.kpi} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'goals',field:'items',index:i,data:{kpi:v}}})} placeholder="例如：30日留存率" />
       <${InputField} label="测量方法" value=${g.measurement} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'goals',field:'items',index:i,data:{measurement:v}}})} placeholder="如何测量这个KPI？基线值和目标值？" multiline=${true} rows=${2} />
@@ -1491,7 +545,7 @@ function Step3_Users(){
       <${Btn} variant="secondary" size="sm" onClick=${()=>dispatch({type:ACTIONS.ADD_ITEM,payload:{versionId:vid,section:'users',field:'personas',item:{name:'',scenario:'',painPoints:'',motivations:''}}})}>+ 添加画像</${Btn}>
     </div>
     ${(d.personas||[]).map((p,i)=>html`<div key=${p.id} className="border border-bdr dark:border-bdr-dark rounded-xl p-4 space-y-3 relative">
-      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'users',field:'personas',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">&times;</button>
+      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'users',field:'personas',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">×</button>
       <div className="text-xs font-semibold text-brand mb-1">画像 ${i+1}</div>
       <${InputField} label="名称与角色" value=${p.name} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'users',field:'personas',index:i,data:{name:v}}})} placeholder="例如：张三（市场经理）" />
       <${InputField} label="使用场景" value=${p.scenario} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'users',field:'personas',index:i,data:{scenario:v}}})} placeholder="典型使用场景描述" multiline=${true} rows=${2} />
@@ -1517,7 +571,7 @@ function Step4_Competition(){
       <${Btn} variant="secondary" size="sm" onClick=${()=>addComp('directCompetitors')}>+ 添加竞品</${Btn}>
     </div>
     ${(d.directCompetitors||[]).map((c,i)=>html`<div key=${c.id||i} className="border border-bdr dark:border-bdr-dark rounded-xl p-4 space-y-3 relative">
-      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'competition',field:'directCompetitors',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">&times;</button>
+      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'competition',field:'directCompetitors',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">×</button>
       <div className="text-xs font-semibold text-brand">竞品 ${i+1}</div>
       <${InputField} label="竞品名称" value=${c.name} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'competition',field:'directCompetitors',index:i,data:{name:v}}})} placeholder="竞品产品名称" />
       <${InputField} label="优势" value=${c.strengths} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'competition',field:'directCompetitors',index:i,data:{strengths:v}}})} placeholder="竞品的核心优势" multiline=${true} rows=${2} />
@@ -1528,7 +582,7 @@ function Step4_Competition(){
       <${Btn} variant="secondary" size="sm" onClick=${()=>addComp('indirectCompetitors')}>+ 添加</${Btn}>
     </div>
     ${(d.indirectCompetitors||[]).map((c,i)=>html`<div key=${c.id||i} className="border border-bdr dark:border-bdr-dark rounded-xl p-4 space-y-3 relative">
-      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'competition',field:'indirectCompetitors',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">&times;</button>
+      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'competition',field:'indirectCompetitors',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">×</button>
       <${InputField} label="名称" value=${c.name} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'competition',field:'indirectCompetitors',index:i,data:{name:v}}})} placeholder="替代方案名称" />
       <${InputField} label="优势" value=${c.strengths} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'competition',field:'indirectCompetitors',index:i,data:{strengths:v}}})} placeholder="该方案的优势" />
       <${InputField} label="劣势" value=${c.weaknesses} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'competition',field:'indirectCompetitors',index:i,data:{weaknesses:v}}})} placeholder="该方案的不足" />
@@ -1549,7 +603,7 @@ function Step5_Alternatives(){
       <${Btn} variant="secondary" size="sm" onClick=${()=>dispatch({type:ACTIONS.ADD_ITEM,payload:{versionId:vid,section:'alternatives',field:'options',item:{name:'',pros:'',cons:'',decision:''}}})}>+ 添加方案</${Btn}>
     </div>
     ${(d.options||[]).map((op,i)=>html`<div key=${op.id||i} className="border border-bdr dark:border-bdr-dark rounded-xl p-4 space-y-3 relative">
-      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'alternatives',field:'options',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">&times;</button>
+      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'alternatives',field:'options',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">×</button>
       <div className="text-xs font-semibold text-brand">方案 ${i+1}</div>
       <${InputField} label="方案名称" value=${op.name} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'alternatives',field:'options',index:i,data:{name:v}}})} placeholder="方案简述" />
       <${InputField} label="优势 (Pros)" value=${op.pros} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'alternatives',field:'options',index:i,data:{pros:v}}})} placeholder="该方案的核心优势" multiline=${true} rows=${2} />
@@ -1571,7 +625,7 @@ function Step6_Scenarios(){
       <${Btn} variant="secondary" size="sm" onClick=${()=>dispatch({type:ACTIONS.ADD_ITEM,payload:{versionId:vid,section:'scenarios',field:'items',item:{trigger:'',steps:'',expectedResult:''}}})}>+ 添加场景</${Btn}>
     </div>
     ${(d.items||[]).map((s,i)=>html`<div key=${s.id} className="border border-bdr dark:border-bdr-dark rounded-xl p-4 space-y-3 relative">
-      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'scenarios',field:'items',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">&times;</button>
+      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'scenarios',field:'items',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">×</button>
       <div className="text-xs font-semibold text-brand">场景 ${i+1}</div>
       <${InputField} label="触发条件" value=${s.trigger} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'scenarios',field:'items',index:i,data:{trigger:v}}})} placeholder="什么情况下用户会进入这个场景？" />
       <${InputField} label="步骤" value=${s.steps} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'scenarios',field:'items',index:i,data:{steps:v}}})} placeholder="1.打开→2.选择→3.填写→4.提交" multiline=${true} rows=${3} />
@@ -1652,7 +706,7 @@ function Step7_Requirements(){
             <${InputField} value=${r.userStory} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'requirements',field:'items',index:i,data:{userStory:v}}})} placeholder="用户故事: As a [角色], I want [功能], so that [目的]" multiline=${true} rows=${2} />
             <${InputField} value=${r.acceptanceCriteria} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'requirements',field:'items',index:i,data:{acceptanceCriteria:v}}})} placeholder="验收标准: Given... When... Then..." multiline=${true} rows=${2} />
           </div>
-          <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'requirements',field:'items',index:i}})} className="text-gray-300 hover:text-red-500">&times;</button>
+          <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'requirements',field:'items',index:i}})} className="text-gray-300 hover:text-red-500">×</button>
         </div>
       </div>`)}
     </div>
@@ -1700,7 +754,7 @@ function Step10_Analytics(){
       <${Btn} variant="secondary" size="sm" onClick=${()=>dispatch({type:ACTIONS.ADD_ITEM,payload:{versionId:vid,section:'analytics',field:'events',item:{name:'',trigger:'',params:''}}})}>+ 添加事件</${Btn}>
     </div>
     ${(d.events||[]).map((e,i)=>html`<div key=${e.id||i} className="border border-bdr dark:border-bdr-dark rounded-xl p-4 space-y-3 relative">
-      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'analytics',field:'events',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">&times;</button>
+      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'analytics',field:'events',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">×</button>
       <div className="text-xs font-semibold text-brand">事件 ${i+1}</div>
       <${InputField} label="事件名称" value=${e.name} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'analytics',field:'events',index:i,data:{name:v}}})} placeholder="例如：prd_export" />
       <${InputField} label="触发条件" value=${e.trigger} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'analytics',field:'events',index:i,data:{trigger:v}}})} placeholder="什么操作触发该事件？" />
@@ -1722,7 +776,7 @@ function Step11_Timeline(){
       <${Btn} variant="secondary" size="sm" onClick=${()=>dispatch({type:ACTIONS.ADD_ITEM,payload:{versionId:vid,section:'timeline',field:'milestones',item:{name:'',date:'',deliverables:''}}})}>+ 添加里程碑</${Btn}>
     </div>
     ${(d.milestones||[]).map((m,i)=>html`<div key=${m.id||i} className="border border-bdr dark:border-bdr-dark rounded-xl p-4 space-y-3 relative">
-      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'timeline',field:'milestones',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">&times;</button>
+      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'timeline',field:'milestones',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">×</button>
       <div className="text-xs font-semibold text-brand">里程碑 ${i+1}</div>
       <${InputField} label="名称" value=${m.name} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'timeline',field:'milestones',index:i,data:{name:v}}})} placeholder="例如：MVP发布" />
       <${InputField} label="日期" value=${m.date} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'timeline',field:'milestones',index:i,data:{date:v}}})} placeholder="YYYY-MM-DD" />
@@ -1744,7 +798,7 @@ function Step12_Risks(){
       <${Btn} variant="secondary" size="sm" onClick=${()=>dispatch({type:ACTIONS.ADD_ITEM,payload:{versionId:vid,section:'risks',field:'risks',item:{description:'',probability:'',impact:'',mitigation:'',owner:''}}})}>+ 添加风险</${Btn}>
     </div>
     ${(d.risks||[]).map((r,i)=>html`<div key=${r.id||i} className="border border-bdr dark:border-bdr-dark rounded-xl p-4 space-y-3 relative">
-      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'risks',field:'risks',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">&times;</button>
+      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ITEM,payload:{versionId:vid,section:'risks',field:'risks',index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500 text-lg">×</button>
       <div className="text-xs font-semibold text-brand">风险 ${i+1}</div>
       <${InputField} label="风险描述" value=${r.description} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:'risks',field:'risks',index:i,data:{description:v}}})} placeholder="具体的风险描述" multiline=${true} rows=${2} />
       <div className="grid grid-cols-2 gap-3">
@@ -1783,7 +837,7 @@ function Step13_Acceptance(){
       <${Btn} variant="secondary" size="sm" onClick=${()=>dispatch({type:ACTIONS.ADD_ACCEPTANCE_SCENARIO,payload:{versionId:vid}})}>+ 添加场景</${Btn}>
     </div>
     ${scenarios.map((a,i)=>html`<div key=${a.id} className="border border-bdr dark:border-bdr-dark rounded-xl p-3 relative">
-      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ACCEPTANCE_SCENARIO,payload:{versionId:vid,index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500">&times;</button>
+      <button onClick=${()=>dispatch({type:ACTIONS.REMOVE_ACCEPTANCE_SCENARIO,payload:{versionId:vid,index:i}})} className="absolute top-2 right-2 text-gray-300 hover:text-red-500">×</button>
       <${InputField} label="场景 ${i+1}" value=${a.text} onChange=${v=>dispatch({type:ACTIONS.UPDATE_ACCEPTANCE_SCENARIO,payload:{versionId:vid,index:i,text:v}})} placeholder="Given [前置条件], When [操作], Then [预期结果]" multiline=${true} rows=${3} />
     </div>`)}
     <${InputField} label="成功标准映射（对应板块2 KPI）" value=${d.successCriteriaMapping} onChange=${v=>dispatch({type:ACTIONS.UPDATE_FIELD,payload:{versionId:vid,section:'acceptance',field:'successCriteriaMapping',value:v}})} placeholder="将成功标准映射到板块2中定义的KPI" multiline=${true} rows=${4} />
@@ -1792,6 +846,9 @@ function Step13_Acceptance(){
 
 function StepContent(){
   const{state,dispatch}=usePRD();
+  const vid=state.activeVersionId;
+  const prd=state.prdDataMap[vid];
+  if(!prd)return html`<div className="flex items-center justify-center h-64 text-gray-400 text-sm">加载中...</div>`;
   const step=state.ui.currentStep;
   const map={1:Step1_Overview,2:Step2_Goals,3:Step3_Users,4:Step4_Competition,5:Step5_Alternatives,6:Step6_Scenarios,7:Step7_Requirements,8:Step8_NonFunctional,9:Step9_Constraints,10:Step10_Analytics,11:Step11_Timeline,12:Step12_Risks,13:Step13_Acceptance};
   const Comp=map[step];
@@ -1803,8 +860,8 @@ function StepContent(){
     </div>
     <${Comp} />
     <div className="flex justify-between mt-6 pt-4 border-t border-bdr dark:border-bdr-dark">
-      ${step>1?html`<${Btn} variant="secondary" onClick=${()=>dispatch({type:ACTIONS.SET_STEP,payload:{step:step-1}})}>← 上一板块</${Btn}>`:'<div></div>'}
-      ${step<13?html`<${Btn} onClick=${()=>dispatch({type:ACTIONS.SET_STEP,payload:{step:step+1}})}>下一板块 →</${Btn}>`:'<div></div>'}
+      ${step>1?html`<${Btn} variant="secondary" onClick=${()=>dispatch({type:ACTIONS.SET_STEP,payload:{step:step-1}})}>← 上一板块</${Btn}>`:null}
+      ${step<13?html`<${Btn} onClick=${()=>dispatch({type:ACTIONS.SET_STEP,payload:{step:step+1}})}>下一板块 →</${Btn}>`:null}
     </div>
   </div>`;
 }
@@ -1813,64 +870,100 @@ function StepContent(){
 // SECTION 11: GUIDANCE PANEL
 // ============================================================
 
+function renderMd(text){
+  if(!text)return '';
+  let s=text
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')
+    .replace(/\*(.+?)\*/g,'<em>$1</em>')
+    .replace(/`(.+?)`/g,'<code style="background:rgba(0,0,0,0.06);padding:1px 4px;border-radius:3px;font-size:0.9em">$1</code>')
+    .replace(/\n/g,'<br>');
+  return s;
+}
+
 function ChatMessage({msg}){
   if(msg.role==='system'){
-    return html`<div className="text-center my-2">
-      <span className="text-xs text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-900/20 px-3 py-1 rounded-full">${msg.text}</span>
+    // 数据更新通知：最小化，几乎不引人注意
+    return html`<div className="text-center my-1.5">
+      <span className="text-[10px] text-gray-400 dark:text-gray-500 bg-gray-50 dark:bg-gray-800/50 px-2 py-0.5 rounded-full">${msg.text}</span>
     </div>`;
   }
   if(msg.role==='assistant'){
-    return html`<div className="flex gap-2 mb-3">
-      <div className="w-7 h-7 rounded-full bg-brand-50 dark:bg-brand/20 flex items-center justify-center text-xs shrink-0">🤖</div>
-      <div className="flex-1 bg-brand-50 dark:bg-navy rounded-xl rounded-tl-none p-3 border border-brand-100 dark:border-bdr-dark">
-        <div className="text-xs text-navy dark:text-navy-light whitespace-pre-wrap leading-relaxed">${msg.text}</div>
+    // 根据消息内容选择头像表情
+    const t=msg.text||'';
+    const avatar=t.includes('！')||t.includes('哈')||t.includes('～')||t.includes('👋')||t.includes('嘿')?'😄':t.includes('？')||t.includes('?')?'🤔':'😊';
+    return html`<div className="flex gap-2.5 mb-3 animate-fadeIn">
+      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-brand-100 to-brand-50 dark:from-brand/30 dark:to-brand/10 flex items-center justify-center text-sm shrink-0 shadow-sm">${avatar}</div>
+      <div className="flex-1 max-w-[88%] bg-gray-50 dark:bg-surface-dark rounded-2xl rounded-tl-sm p-3">
+        <div className="text-[13px] text-navy dark:text-navy-light leading-relaxed" dangerouslySetInnerHTML=${{__html:renderMd(msg.text)}} />
       </div>
     </div>`;
   }
-  return html`<div className="flex gap-2 mb-3 justify-end">
-    <div className="max-w-[85%] bg-brand text-white rounded-xl rounded-tr-none p-3">
-      <div className="text-xs whitespace-pre-wrap leading-relaxed">${msg.text}</div>
+  return html`<div className="flex gap-2.5 mb-3 justify-end animate-fadeIn">
+    <div className="max-w-[85%] bg-brand text-white rounded-2xl rounded-tr-sm p-3">
+      <div className="text-[13px] whitespace-pre-wrap leading-relaxed">${msg.text}</div>
     </div>
   </div>`;
 }
 
-function RightPanel(){
+function RightPanel({width}){
   const{state,dispatch}=usePRD();
-  const sec=SECTIONS[state.ui.currentStep-1];
 
   if(!state.ui.guidanceVisible)return html`<div className="w-10 bg-surface dark:bg-surface-dark border-l border-bdr dark:border-bdr-dark flex items-center justify-center">
     <button onClick=${()=>dispatch({type:ACTIONS.TOGGLE_GUIDANCE})} className="text-gray-400 hover:text-navy dark:hover:text-navy-light text-xs" style=${{writingMode:'vertical-rl'}}>面板 ▶</button>
   </div>`;
 
-  return html`<div className="w-96 bg-surface dark:bg-surface-dark border-l border-bdr dark:border-bdr-dark shrink-0 hidden lg:flex flex-col overflow-hidden">
+  return html`<div className="bg-surface dark:bg-surface-dark border-l border-bdr dark:border-bdr-dark shrink-0 hidden lg:flex flex-col overflow-hidden" style=${{width:width+'px',minWidth:'320px'}}>
     <div className="flex items-center border-b border-bdr dark:border-bdr-dark px-3 py-2">
-      <span className="text-xs font-medium text-navy dark:text-navy-light">🤖 ${sec.shortName||sec.name} · PM教练对话</span>
+      <span className="text-xs font-medium text-navy dark:text-navy-light">🤖 PM教练 · 小搭</span>
       <div className="flex-1" />
-      <button onClick=${()=>dispatch({type:ACTIONS.CHAT_CLEAR,payload:{versionId:state.activeVersionId,sectionKey:sec.key}})} className="text-gray-400 hover:text-brand text-xs mr-1" title="清空对话">🔄</button>
+      <button onClick=${()=>dispatch({type:ACTIONS.CHAT_CLEAR,payload:{versionId:state.activeVersionId,sectionKey:'general'}})} className="text-gray-400 hover:text-brand text-xs mr-1" title="清空对话">🔄</button>
       <button onClick=${()=>dispatch({type:ACTIONS.TOGGLE_GUIDANCE})} className="text-gray-400 hover:text-navy dark:hover:text-navy-light text-xs" title="收起面板">◀</button>
     </div>
     <div className="flex-1 overflow-hidden">
-      <${ChatPanel} section=${sec} />
+      <${ChatPanel} />
     <//>
   <//>`;
 }
 
 
-function ChatPanel({section}){
+function ChatPanel(){
   const{state,dispatch}=usePRD();
   const vid=state.activeVersionId;
-  const prd=state.prdDataMap[vid];
-  const sectionKey=section.key;
-  const hist=(state.chatHistories&&state.chatHistories[vid]&&state.chatHistories[vid][sectionKey])||[];
+  const prd=state.prdDataMap[vid]||null;
+  const chatKey='general';
+  const hist=(state.chatHistories&&state.chatHistories[vid]&&state.chatHistories[vid][chatKey])||[];
   const loading=state.ui.chatLoading||false;
+  const focusedSection=state.ui.focusedSection||null;
   const[input,setInput]=useState('');
   const[streaming,setStreaming]=useState('');
   const messagesEndRef=useRef(null);
   const scrollRef=useRef(null);
   const apiKey=state.ui.apiKey;
   const apiEndpoint=state.ui.apiEndpoint||'https://open.bigmodel.cn/api/paas/v4/chat/completions';
-  const apiModel=state.ui.apiModel||'glm-4-flash';
-  const progress=getFieldProgress(sectionKey,prd);
+  const apiModel=state.ui.apiModel||'glm-4-airx';
+
+  // 自动选择聚焦板块：最低分的非零板块，或第一个零分板块
+  const scores=state.scoresMap[vid]||{};
+  const autoFocusSection=useMemo(()=>{
+    if(!prd)return null;
+    // 优先：低分但>0的板块（有内容但质量不够）
+    let worst=null,worstScore=6;
+    SECTIONS.forEach(s=>{
+      const sc=scores['step'+s.num]||0;
+      if(sc>0&&sc<worstScore){worstScore=sc;worst=s.key;}
+    });
+    if(worst)return worst;
+    // 其次：第一个零分板块
+    for(const s of SECTIONS){
+      const p=getFieldProgress(s.key,prd);
+      if(p.filled===0)return s.key;
+    }
+    return null;
+  },[scores.total,vid]);
+
+  // 当前聚焦板块（用户手动设置 or 自动选择）
+  const currentFocus=focusedSection||autoFocusSection;
 
   useEffect(()=>{
     if(messagesEndRef.current&&scrollRef.current){
@@ -1880,18 +973,112 @@ function ChatPanel({section}){
     }
   },[hist.length,streaming]);
 
-  // 开场白：首次进入板块且无历史时，根据缺失字段主动发问
+  // 开场白：无历史时，根据PRD现有内容智能问候
   useEffect(()=>{
     if(hist.length===0&&apiKey){
-      const sysPrompt=buildSystemPrompt(sectionKey,prd);
-      if(sysPrompt){
-        const fieldQuestion=getFirstQuestion(sectionKey,prd);
-        const greeting='你好！我是PM教练"小搭" 🤖\n专门帮你完善【'+section.name+'】板块。\n\n';
-        const firstMsg={role:'assistant',text:greeting+fieldQuestion,ts:Date.now()};
-        dispatch({type:ACTIONS.CHAT_RECEIVE,payload:{versionId:vid,sectionKey,text:firstMsg.text}});
+      const ov=prd?(prd.overview||{}):{};
+      const filledCount=SECTIONS.filter(s=>{const p=getFieldProgress(s.key,prd);return p.filled>0;}).length;
+      const hasProductName=!!(ov.productName||'').trim();
+      let greeting;
+      // 初始化聚焦板块
+      if(autoFocusSection&&!focusedSection){
+        dispatch({type:ACTIONS.SET_FOCUSED_SECTION,payload:{sectionKey:autoFocusSection}});
       }
+      if(hasProductName){
+        const pool=['嗨！我看了下「'+ov.productName+'」的PRD，','嘿，「'+ov.productName+'」的PRD我过了一遍，'];
+        const intro=pool[Math.floor(Math.random()*pool.length)];
+        const missing=SECTIONS.filter(s=>{const p=getFieldProgress(s.key,prd);return p.filled===0;});
+        const focusName=autoFocusSection?(SECTIONS.find(s=>s.key===autoFocusSection)||{}).name:'';
+        if(focusName){
+          greeting=intro+focusName+'这块还比较薄弱，咱们从这个开始聊？';
+        }else if(missing.length>0){
+          greeting=intro+'还有几个板块可以补充，比如'+missing[0].name+'。想从哪里聊起？';
+        }else{
+          greeting=intro+'内容挺全的了！想打磨一下细节，还是有新想法要加进来？';
+        }
+      }else if(filledCount>3){
+        const pool=['回来继续完善PRD啦？上次聊得挺好的，咱们接着来。','嗨！已经填了不少了，今天想从哪里继续聊？'];
+        greeting=pool[Math.floor(Math.random()*pool.length)];
+      }else{
+        const pool=['嗨，我是小搭 👋 说说你在做的产品呗？','嗨！有什么产品想法想聊聊的？','你好呀～准备好聊聊你的产品了吗？'];
+        greeting=pool[Math.floor(Math.random()*pool.length)];
+      }
+      const firstMsg={role:'assistant',text:greeting,ts:Date.now()};
+      dispatch({type:ACTIONS.CHAT_RECEIVE,payload:{versionId:vid,sectionKey:chatKey,text:firstMsg.text}});
     }
-  },[sectionKey]);
+  },[vid]);
+
+  // 执行提取API调用，返回提取结果
+  async function runExtract(recentChatMsgs,defaultSection){
+    const extractPrompt=buildExtractPrompt(prd);
+    const extractMsgs=[{role:'system',content:extractPrompt}];
+    recentChatMsgs.forEach(m=>extractMsgs.push(m));
+    try{
+      const extractText=await callChatAPI(apiEndpoint,apiKey,apiModel,extractMsgs,null,isReasoningModel(apiModel)?2048:800);
+      if(!extractText||!extractText.trim())return{actions:[],section:null,systemNote:''};
+      // 解析纯JSON（提取模型输出的是纯JSON，不含---DATA---）
+      let parsed;
+      let jsonStr=extractText.trim();
+      jsonStr=jsonStr.replace(/^```json?\s*\n?/i,'').replace(/\n?\s*```\s*$/,'').trim();
+      try{parsed=JSON.parse(jsonStr);}catch(e){
+        const m=jsonStr.match(/\{[\s\S]*\}/);
+        if(m)try{parsed=JSON.parse(m[0]);}catch(e2){return{actions:[],section:null,systemNote:''};}
+        else return{actions:[],section:null,systemNote:''};
+      }
+      if(parsed.noUpdate)return{actions:[],section:null,systemNote:''};
+      // 复用 parseExtraction 的 action 构建逻辑，但跳过消息解析
+      const fakeAiText='ok\n---DATA---\n'+JSON.stringify(parsed);
+      return parseExtraction(fakeAiText,defaultSection||currentFocus||'overview');
+    }catch(e){
+      console.warn('[小搭] 提取API失败:',e.message);
+      return{actions:[],section:null,systemNote:''};
+    }
+  }
+
+  function applyActions(actions,targetSection){
+    if(!actions||actions.length===0)return null;
+    const sec=targetSection||'overview';
+    const updatedFields=[];
+    const fieldLabel=(fieldKey)=>{
+      const s=SECTIONS.find(x=>x.key===sec);
+      if(!s)return fieldKey;
+      const f=(s.fields||[]).find(x=>x.key===fieldKey);
+      if(f)return f.label;
+      const af=(s.arrayFields||[]).find(x=>x.key===fieldKey);
+      if(af)return af.label;
+      return fieldKey;
+    };
+    const nfrLabel=(cat)=>{
+      const s=SECTIONS.find(x=>x.key==='nonfunctional');
+      if(!s||!s.nfrCategories)return cat;
+      const c=s.nfrCategories.find(x=>x.key===cat);
+      return c?c.label:cat;
+    };
+    console.log('[小搭] 数据提取: section='+sec, 'actions='+actions.length, JSON.stringify(actions).substring(0,200));
+    actions.forEach(a=>{
+      try{
+        if(a.type==='UPDATE_FIELD'){
+          dispatch({type:ACTIONS.UPDATE_FIELD,payload:{versionId:vid,section:sec,field:a.field,value:a.value}});
+          updatedFields.push(fieldLabel(a.field));
+        }else if(a.type==='ADD_ITEM'){
+          dispatch({type:ACTIONS.ADD_ITEM,payload:{versionId:vid,section:sec,field:a.field,item:a.item}});
+          updatedFields.push(fieldLabel(a.field));
+        }else if(a.type==='UPDATE_ITEM'){
+          dispatch({type:ACTIONS.UPDATE_ITEM,payload:{versionId:vid,section:sec,field:a.field,index:a.index,data:a.data}});
+          updatedFields.push(fieldLabel(a.field)+'['+(a.index+1)+'号]');
+        }else if(a.type==='UPDATE_NFR'){
+          dispatch({type:ACTIONS.UPDATE_NFR,payload:{versionId:vid,category:a.category,data:a.data}});
+          updatedFields.push(nfrLabel(a.category));
+        }else if(a.type==='UPDATE_LAST_INCOMPLETE'){
+          dispatch({type:ACTIONS.UPDATE_LAST_INCOMPLETE,payload:{versionId:vid,section:sec,arrayKey:a.arrayKey,fields:a.fields}});
+          updatedFields.push(fieldLabel(a.arrayKey));
+        }
+      }catch(err){
+        console.error('[小搭] 数据写入失败:', a.type, err.message);
+      }
+    });
+    return updatedFields;
+  }
 
   async function handleSend(){
     const text=input.trim();
@@ -1902,41 +1089,77 @@ function ChatPanel({section}){
     }
     setInput('');
     setStreaming('');
-    dispatch({type:ACTIONS.CHAT_SEND,payload:{versionId,sectionKey,text}});
+    dispatch({type:ACTIONS.CHAT_SEND,payload:{versionId:vid,sectionKey:chatKey,text}});
     dispatch({type:ACTIONS.CHAT_SET_LOADING,payload:{value:true}});
 
     try{
-      const sysPrompt=buildSystemPrompt(sectionKey,prd);
-      const chatMsgs=[{role:'system',content:sysPrompt}];
-      hist.forEach(m=>{if(m.role==='user')chatMsgs.push({role:'user',content:m.text});else if(m.role==='assistant')chatMsgs.push({role:'assistant',content:m.text});});
+      await new Promise(r=>setTimeout(r,200+Math.random()*500));
+
+      // === 调用 1: 对话提示词（轻量，只聊天） ===
+      const chatPrompt=buildChatPrompt(currentFocus,prd);
+      const chatMsgs=[{role:'system',content:chatPrompt}];
+      const recentHist=hist.slice(-10).filter(m=>m.role!=='system');
+      recentHist.forEach(m=>{
+        if(m.role==='user')chatMsgs.push({role:'user',content:m.text});
+        else if(m.role==='assistant'){
+          const cleanText=m.text.split('\n\n📋 ')[0];
+          chatMsgs.push({role:'assistant',content:cleanText});
+        }
+      });
       chatMsgs.push({role:'user',content:text});
 
-      // 流式输出：逐字渲染
-      const aiText=await callChatAPI(apiEndpoint,apiKey,apiModel,chatMsgs,(chunk)=>{
+      const aiText=await callChatAPI(apiEndpoint,apiKey,apiModel,chatMsgs,!isReasoningModel(apiModel)?(chunk)=>{
         setStreaming(prev=>prev+chunk);
-      });
+      }:null,isReasoningModel(apiModel)?2048:500);
 
-      // 流结束，解析完整响应
+      // 显示对话回复
       setStreaming('');
-      const{message,actions,systemNote}=parseExtraction(aiText);
-      dispatch({type:ACTIONS.CHAT_RECEIVE,payload:{versionId,sectionKey,text:message}});
-      if(systemNote){
-        setTimeout(()=>dispatch({type:ACTIONS.CHAT_RECEIVE,payload:{versionId,sectionKey,text:systemNote}}),400);
+      if(!aiText||!aiText.trim()){
+        dispatch({type:ACTIONS.CHAT_RECEIVE,payload:{versionId:vid,sectionKey:chatKey,text:'抱歉，AI没有返回有效回复，请重试一下？'}});
+        dispatch({type:ACTIONS.CHAT_SET_LOADING,payload:{value:false}});
+        return;
       }
-      if(actions.length>0){
-        actions.forEach(a=>{
-          if(a.type==='UPDATE_FIELD'){
-            dispatch({type:ACTIONS.UPDATE_FIELD,payload:{versionId,section:sectionKey,field:a.field,value:a.value}});
-          }else if(a.type==='ADD_ITEM'){
-            dispatch({type:ACTIONS.ADD_ITEM,payload:{versionId,section:sectionKey,field:a.field,item:a.item}});
-          }else if(a.type==='UPDATE_NFR'){
-            dispatch({type:ACTIONS.UPDATE_NFR,payload:{versionId,category:a.category,data:a.data}});
-          }
+      const chatMessage=forceShortMsg(aiText);
+      dispatch({type:ACTIONS.CHAT_RECEIVE,payload:{versionId:vid,sectionKey:chatKey,text:chatMessage}});
+
+      // === 调用 2: 提取提示词（精确，只提取数据） ===
+      // 构建包含最新用户消息和AI回复的对话序列
+      const extractChatMsgs=[];
+      recentHist.forEach(m=>{
+        if(m.role==='user')extractChatMsgs.push({role:'user',content:m.text});
+        else if(m.role==='assistant')extractChatMsgs.push({role:'assistant',content:m.text.split('\n\n📋 ')[0]});
+      });
+      extractChatMsgs.push({role:'user',content:text});
+      extractChatMsgs.push({role:'assistant',content:chatMessage});
+
+      // 后台执行提取，不阻塞UI
+      const extractResult=await runExtract(extractChatMsgs);
+      if(extractResult.actions.length>0){
+        const updatedFields=applyActions(extractResult.actions,extractResult.section);
+        if(updatedFields&&updatedFields.length>0){
+          const secName=(SECTIONS.find(s=>s.key===extractResult.section)||{}).name||extractResult.section;
+          const note='已更新'+secName+': '+updatedFields.slice(0,4).join('、')+(updatedFields.length>4?'等'+updatedFields.length+'项':'');
+          dispatch({type:ACTIONS.CHAT_RECEIVE,payload:{versionId:vid,sectionKey:chatKey,text:'📋 '+note}});
+        }
+      }
+
+      // 检查用户是否要切换板块
+      const lowerText=text.toLowerCase();
+      if(lowerText.includes('跳过')||lowerText.includes('下一个')||lowerText.includes('换板块')){
+        const curScores=state.scoresMap[vid]||{};
+        let nextSection=null,nextScore=6;
+        SECTIONS.forEach(s=>{
+          if(s.key===currentFocus)return;
+          const sc=curScores['step'+s.num]||0;
+          if(sc<nextScore&&sc<5){nextScore=sc;nextSection=s.key;}
         });
+        if(nextSection){
+          dispatch({type:ACTIONS.SET_FOCUSED_SECTION,payload:{sectionKey:nextSection}});
+        }
       }
     }catch(e){
       setStreaming('');
-      dispatch({type:ACTIONS.CHAT_RECEIVE,payload:{versionId,sectionKey,text:'抱歉，出了点问题: '+e.message}});
+      dispatch({type:ACTIONS.CHAT_RECEIVE,payload:{versionId:vid,sectionKey:chatKey,text:'抱歉，出了点问题: '+e.message}});
     }
     dispatch({type:ACTIONS.CHAT_SET_LOADING,payload:{value:false}});
   }
@@ -1946,13 +1169,13 @@ function ChatPanel({section}){
   }
 
   function handleReset(){
-    dispatch({type:ACTIONS.CHAT_CLEAR,payload:{versionId,sectionKey}});
+    dispatch({type:ACTIONS.CHAT_CLEAR,payload:{versionId:vid,sectionKey:chatKey}});
   }
 
-  // 切换板块时滚动到顶部
+  // 切换项目时滚动到顶部
   useEffect(()=>{
     if(scrollRef.current)scrollRef.current.scrollTop=0;
-  },[sectionKey]);
+  },[vid]);
 
   return html`<div className="h-full flex flex-col">
     <div ref=${scrollRef} className="flex-1 overflow-y-auto p-3 scrollbar-thin">
@@ -1963,31 +1186,71 @@ function ChatPanel({section}){
         <button onClick=${()=>dispatch({type:ACTIONS.OPEN_MODAL,payload:{name:'settings'}})} className="text-xs text-brand hover:underline">前往设置 →</button>
       </div>`}
       ${hist.map((m,i)=>html`<${ChatMessage} key=${i} msg=${m} />`)}
-      ${streaming&&html`<div className="flex gap-2 mb-3">
-        <div className="w-7 h-7 rounded-full bg-brand-50 flex items-center justify-center text-xs shrink-0">🤖</div>
-        <div className="flex-1 bg-brand-50 dark:bg-navy rounded-xl rounded-tl-none p-3 border border-brand-100 dark:border-bdr-dark">
-          <div className="text-xs text-navy dark:text-navy-light whitespace-pre-wrap leading-relaxed">${streaming}<span className="inline-block w-0.5 h-3 bg-brand ml-0.5 animate-pulse" /></div>
+      ${streaming&&html`<div className="flex gap-2.5 mb-3 animate-fadeIn">
+        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-brand-100 to-brand-50 dark:from-brand/30 dark:to-brand/10 flex items-center justify-center text-sm shrink-0 shadow-sm">😊</div>
+        <div className="flex-1 max-w-[88%] bg-gray-50 dark:bg-surface-dark rounded-2xl rounded-tl-sm p-3">
+          <div className="text-[13px] text-navy dark:text-navy-light leading-relaxed" dangerouslySetInnerHTML=${{__html:renderMd(streaming)+'<span class="inline-block w-0.5 h-4 bg-gray-400 ml-0.5 animate-pulse"></span>'}} />
         </div>
       </div>`}
-      ${loading&&!streaming&&html`<div className="flex gap-2 mb-3">
-        <div className="w-7 h-7 rounded-full bg-brand-50 flex items-center justify-center text-xs shrink-0">🤖</div>
-        <div className="bg-brand-50 dark:bg-navy rounded-xl rounded-tl-none p-3">
-          <span className="dot-1 inline-block w-1.5 h-1.5 rounded-full bg-brand mr-1" />
-          <span className="dot-2 inline-block w-1.5 h-1.5 rounded-full bg-brand mr-1" />
-          <span className="dot-3 inline-block w-1.5 h-1.5 rounded-full bg-brand" />
+      ${loading&&!streaming&&html`<div className="flex gap-2.5 mb-3 animate-fadeIn">
+        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-brand-100 to-brand-50 dark:from-brand/30 dark:to-brand/10 flex items-center justify-center text-sm shrink-0 shadow-sm">😊</div>
+        <div className="bg-gray-50 dark:bg-surface-dark rounded-2xl rounded-tl-sm px-4 py-3">
+          <span className="dot-1 inline-block w-1.5 h-1.5 rounded-full bg-gray-400 mr-1" />
+          <span className="dot-2 inline-block w-1.5 h-1.5 rounded-full bg-gray-400 mr-1" />
+          <span className="dot-3 inline-block w-1.5 h-1.5 rounded-full bg-gray-400" />
         </div>
       </div>`}
       <div ref=${messagesEndRef} />
     </div>
-    ${progress.total>0&&html`<div className="px-3 py-1.5 border-t border-bdr dark:border-bdr-dark bg-white dark:bg-navy">
+    ${(()=>{const total=SECTIONS.length;const filled=SECTIONS.filter(s=>{const p=getFieldProgress(s.key,prd);return p.filled>0;}).length;
+      const focusSec=SECTIONS.find(s=>s.key===currentFocus);
+      const focusSc=focusSec?scores['step'+focusSec.num]||0:0;
+      return html`<div className="px-3 py-1.5 border-t border-bdr dark:border-bdr-dark bg-white dark:bg-navy">
       <div className="flex items-center gap-2">
+        ${focusSec&&html`<button onClick=${()=>{
+          const clickScores=state.scoresMap[vid]||{};
+          let nextKey=null,nextSc=6;
+          SECTIONS.forEach(s=>{if(s.key===currentFocus)return;const sc=clickScores['step'+s.num]||0;if(sc<nextSc&&sc<5){nextSc=sc;nextKey=s.key;}});
+          if(nextKey)dispatch({type:ACTIONS.SET_FOCUSED_SECTION,payload:{sectionKey:nextKey}});
+        }} className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-brand-50 dark:bg-brand/10 text-brand border border-brand-200 dark:border-brand/30 hover:bg-brand-100 transition shrink-0" title="点击切换到下一个弱板块">
+          <span>${focusSec.icon}</span>
+          <span>${focusSec.shortName}</span>
+          <span className="text-[10px] opacity-70">${focusSc}/5</span>
+        </button>`}
         <div className="flex-1 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full">
-          <div className="h-1.5 rounded-full transition-all ${progress.filled>=progress.total?'bg-green-500':'bg-brand'}" style=${{width:Math.round(progress.filled/Math.max(1,progress.total)*100)+'%'}} />
+          <div className="h-1.5 rounded-full transition-all ${filled>=total?'bg-green-500':'bg-brand'}" style=${{width:Math.round(filled/Math.max(1,total)*100)+'%'}} />
         </div>
-        <span className="text-xs text-gray-400">${progress.filled}/${progress.total}</span>
+        <span className="text-xs text-gray-400">${filled}/${total}</span>
       </div>
-    </div>`}
+    </div>`;})()}
     <div className="p-3 border-t border-bdr dark:border-bdr-dark">
+      ${(()=>{const showQuick=hist.filter(m=>m.role==='user').length<2&&!loading;if(!showQuick||!apiKey)return null;
+        const hints=[];
+        const secScores=scores;
+        // 聚焦板块相关的引导
+        const focusSec=SECTIONS.find(s=>s.key===currentFocus);
+        if(focusSec){
+          const sc=secScores['step'+focusSec.num]||0;
+          if(sc===0)hints.push('帮我梳理一下'+focusSec.name);
+          else if(sc<4)hints.push('帮我把'+focusSec.shortName+'从'+sc+'分提到4分');
+          else hints.push(focusSec.shortName+'还能怎么优化？');
+        }
+        // 次选：其他弱板块
+        const weakHints=[];
+        SECTIONS.forEach(s=>{
+          if(s.key===currentFocus)return;
+          const sc=secScores['step'+s.num]||0;
+          if(sc>0&&sc<4)weakHints.push(s);
+        });
+        if(weakHints.length>0&&hints.length<2){
+          hints.push('切换到'+weakHints[0].shortName+'聊');
+        }
+        if(!hints.length)return null;
+        return html`<div className="flex gap-2 mb-2 flex-wrap">
+          ${hints.map((h,i)=>html`<button key=${i} onClick=${()=>{setInput(h);}}
+            className="text-xs px-3 py-1.5 rounded-full border border-brand-200 dark:border-brand/30 text-brand hover:bg-brand-50 dark:hover:bg-brand/10 transition">${h}</button>`)}
+        </div>`;
+      })()}
       <div className="flex gap-2">
         <textarea value=${input} onChange=${e=>setInput(e.target.value)} onKeyDown=${handleKeyDown}
           placeholder=${apiKey?'输入你的回答...':'请先配置API Key'}
@@ -2067,11 +1330,11 @@ function RadarChart({scores}){
   return html`<canvas ref=${canvasRef} width="280" height="280" />`;
 }
 
-function CompletenessDashboard(){
+function CompletenessDashboard({width}){
   const{state}=usePRD();
   const scores=state.scoresMap[state.activeVersionId]||{};
   const level=getScoreLevel(scores.total||0);
-  return html`<div className="w-64 bg-surface dark:bg-surface-dark border-l border-bdr dark:border-bdr-dark shrink-0 hidden lg:flex flex-col overflow-hidden">
+  return html`<div className="bg-surface dark:bg-surface-dark border-l border-bdr dark:border-bdr-dark shrink-0 hidden lg:flex flex-col overflow-hidden" style=${{width:width+'px',minWidth:'180px'}}>
     <div className="px-3 py-2 border-b border-bdr dark:border-bdr-dark">
       <span className="text-xs font-medium text-navy dark:text-navy-light">📊 完整度仪表盘</span>
     </div>
@@ -2189,6 +1452,9 @@ function SettingsModal(){
   function handleReset(){
     if(window.confirm('确定清除所有数据？此操作不可恢复。')){
       localStorage.removeItem('prd_copilot_v2');
+      localStorage.removeItem('prd_copilot_meta');
+      localStorage.removeItem('prd_copilot_migrated');
+      idbClearAll();
       dispatch({type:ACTIONS.RESET_ALL});
       dispatch({type:ACTIONS.ADD_TOAST,payload:{message:'数据已清除',type:'success'}});
     }
@@ -2196,15 +1462,18 @@ function SettingsModal(){
   return html`<${Modal} isOpen=${isOpen} onClose=${()=>dispatch({type:ACTIONS.CLOSE_MODAL})} title="设置">
     <div className="space-y-4">
       <${InputField} label="用户昵称（用于变更日志）" value=${state.ui.userNickname} onChange=${v=>dispatch({type:ACTIONS.SET_NICKNAME,payload:{value:v}})} placeholder="输入你的昵称" />
-      <${InputField} label="API Key（用于AI对话引导）" value=${state.ui.apiKey} onChange=${v=>dispatch({type:ACTIONS.SET_API_KEY,payload:{value:v}})} placeholder="sk-... 或 id.secret (仅保存在本地)" />
+      <${InputField} label="API Key（用于AI对话引导）" value=${state.ui.apiKey} onChange=${v=>dispatch({type:ACTIONS.SET_API_KEY,payload:{value:v}})} placeholder="sk-... 或 id.secret (仅保存在本地)" type="password" />
       <${InputField} label="API Endpoint" value=${state.ui.apiEndpoint||''} onChange=${v=>dispatch({type:ACTIONS.SET_UI_FIELD,payload:{field:'apiEndpoint',value:v}})} placeholder="https://open.bigmodel.cn/api/paas/v4/chat/completions" />
-      <${InputField} label="API Model" value=${state.ui.apiModel||''} onChange=${v=>dispatch({type:ACTIONS.SET_UI_FIELD,payload:{field:'apiModel',value:v}})} placeholder="glm-4-flash" />
+      <${InputField} label="API Model" value=${state.ui.apiModel||''} onChange=${v=>dispatch({type:ACTIONS.SET_UI_FIELD,payload:{field:'apiModel',value:v}})} placeholder="glm-4-airx" />
       <div className="text-xs text-gray-400">配置仅保存在浏览器本地。支持智谱AI、OpenAI、DeepSeek等兼容接口。</div>
       <div className="border-t border-bdr dark:border-bdr-dark pt-4">
         <h3 className="text-sm font-semibold mb-2">数据管理</h3>
-        <div className="flex gap-2">
+        <div className="flex gap-2 flex-wrap">
+          <${Btn} size="sm" onClick=${()=>{const a=document.createElement('input');a.type='file';a.accept='.json';a.onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>{try{const d=JSON.parse(ev.target.result);if(d&&d.overview){dispatch({type:ACTIONS.CREATE_PROJECT,payload:{name:d.overview.productName||'导入项目',description:d.overview.oneLiner||'从JSON导入',source:'import',prdData:d}});dispatch({type:ACTIONS.ADD_TOAST,payload:{message:'PRD数据导入成功',type:'success'}});}else dispatch({type:ACTIONS.ADD_TOAST,payload:{message:'JSON格式不正确，需要包含 overview 字段',type:'warning'}});}catch(err){dispatch({type:ACTIONS.ADD_TOAST,payload:{message:'解析失败: '+err.message,type:'warning'}});}};r.readAsText(f);};a.click();}}>📤 导入JSON</${Btn}>
+          <${Btn} size="sm" variant="secondary" onClick=${()=>{const prd=state.prdDataMap[state.activeVersionId];if(!prd)return dispatch({type:ACTIONS.ADD_TOAST,payload:{message:'无数据可导出',type:'warning'}});const blob=new Blob([JSON.stringify(prd,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='prd_data.json';a.click();URL.revokeObjectURL(a.href);dispatch({type:ACTIONS.ADD_TOAST,payload:{message:'JSON已导出',type:'success'}});}}>💾 导出JSON</${Btn}>
           <${Btn} variant="danger" size="sm" onClick=${handleReset}>清除所有数据</${Btn}>
         </div>
+        <div className="text-xs text-gray-400 mt-2">${'数据自动保存在浏览器本地。'}</div>
       </div>
       ${state.ui.todoList.length>0&&html`<div className="border-t border-bdr dark:border-bdr-dark pt-4">
         <h3 className="text-sm font-semibold mb-2">待办清单</h3>
@@ -2275,7 +1544,7 @@ function ProjectCard({version,scores,onOpen,onDelete}){
   const v=version;
   const total=(scores&&scores.total)||0;
   const level=getScoreLevel(total);
-  const srcMap={ai_decompose:'AI生成',sample:'示例',manual:'手动创建'};
+  const srcMap={ai_decompose:'AI生成',sample:'示例',manual:'手动创建',import:'导入'};
   return html`<div onClick=${onOpen} className="bg-white dark:bg-navy rounded-xl border border-bdr dark:border-bdr-dark p-4 hover:shadow-md hover:border-brand-200 transition cursor-pointer group">
     <div className="flex items-start justify-between">
       <div className="flex-1 min-w-0">
@@ -2340,13 +1609,15 @@ function DecomposeResult({prd,onConfirm,onBack}){
 
 function HomePage(){
   const{state,dispatch}=usePRD();
-  const[inputDesc,setInputDesc]=useState('');
-  const[decomposed,setDecomposed]=useState(null);
+  const inputDesc=state.ui.homeDraft||'';
+  const decomposed=state.ui.homeDecomposed||null;
   const[localStream,setLocalStream]=useState('');
   const loading=state.ui.homeLoading||false;
   const apiKey=state.ui.apiKey;
   const apiEndpoint=state.ui.apiEndpoint||'https://open.bigmodel.cn/api/paas/v4/chat/completions';
-  const apiModel=state.ui.apiModel||'glm-4-flash';
+  const apiModel=state.ui.apiModel||'glm-4-airx';
+
+  function setDraft(text){dispatch({type:ACTIONS.SET_HOME_DRAFT,payload:{text}});}
 
   async function handleDecompose(){
     const desc=inputDesc.trim();
@@ -2354,7 +1625,7 @@ function HomePage(){
     if(!apiKey){dispatch({type:ACTIONS.ADD_TOAST,payload:{message:'请先在设置中配置 API Key',type:'warning'}});return;}
     dispatch({type:ACTIONS.SET_HOME_LOADING,payload:{value:true}});
     setLocalStream('');
-    setDecomposed(null);
+    dispatch({type:ACTIONS.SET_HOME_DECOMPOSED,payload:{data:null}});
     try{
       const sysPrompt=buildDecomposePrompt(desc);
       const messages=[{role:'system',content:sysPrompt},{role:'user',content:'请根据以上描述生成完整的PRD JSON。'}];
@@ -2365,7 +1636,7 @@ function HomePage(){
       },4096);
       const prdData=parseDecomposeResult(rawResult);
       if(!prdData){dispatch({type:ACTIONS.ADD_TOAST,payload:{message:'AI返回格式异常，请重试',type:'error'}});return;}
-      setDecomposed(prdData);
+      dispatch({type:ACTIONS.SET_HOME_DECOMPOSED,payload:{data:prdData}});
     }catch(e){
       dispatch({type:ACTIONS.ADD_TOAST,payload:{message:'AI调用失败: '+e.message,type:'error'}});
     }
@@ -2379,11 +1650,25 @@ function HomePage(){
       source:'ai_decompose',
       prdData
     }});
+    // 确认后清空草稿
+    dispatch({type:ACTIONS.SET_HOME_DRAFT,payload:{text:''}});
+    dispatch({type:ACTIONS.SET_HOME_DECOMPOSED,payload:{data:null}});
   }
 
   function handleDeleteProject(vid){
     if(state.versions.length<=1){dispatch({type:ACTIONS.ADD_TOAST,payload:{message:'至少保留一个项目',type:'warning'}});return;}
     dispatch({type:ACTIONS.DELETE_VERSION,payload:{versionId:vid}});
+    idbDeleteProject(vid);
+  }
+
+  async function handleOpenProject(vid){
+    dispatch({type:ACTIONS.SWITCH_VERSION,payload:{versionId:vid}});
+    // 如果该项目数据不在内存，从 IndexedDB 加载
+    if(!state.prdDataMap[vid]){
+      const rec=await idbLoadProject(vid);
+      if(rec)dispatch({type:ACTIONS.LOAD_PROJECT_DATA,payload:{versionId:vid,prdData:rec.prdData,scores:rec.scores,chatHistory:rec.chatHistory}});
+    }
+    dispatch({type:ACTIONS.SET_VIEW,payload:{view:'editor'}});
   }
 
   // AI 拆解结果预览页
@@ -2395,7 +1680,7 @@ function HomePage(){
         <div className="flex-1" />
         <button onClick=${()=>dispatch({type:ACTIONS.OPEN_MODAL,payload:{name:'settings'}})} className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-sm" title="设置">⚙️</button>
       </header>
-      <${DecomposeResult} prd=${decomposed} onConfirm=${()=>handleConfirm(decomposed)} onBack=${()=>setDecomposed(null)} />
+      <${DecomposeResult} prd=${decomposed} onConfirm=${()=>handleConfirm(decomposed)} onBack=${()=>dispatch({type:ACTIONS.SET_HOME_DECOMPOSED,payload:{data:null}})} />
     </div>`;
   }
 
@@ -2423,7 +1708,7 @@ function HomePage(){
           <h2 className="text-sm font-semibold text-navy dark:text-navy-light">新建项目</h2>
           <span className="text-xs text-gray-400">— 输入产品描述，AI 自动拆解为完整 PRD</span>
         </div>
-        <textarea value=${inputDesc} onChange=${e=>setInputDesc(e.target.value)}
+        <textarea value=${inputDesc} onChange=${e=>setDraft(e.target.value)}
           placeholder="例如：一个面向产品经理的AI辅助PRD写作工具，用户通过自然语言描述产品想法，AI自动拆解为完整的需求文档，包含13个板块的结构化数据..."
           rows=${4}
           className="w-full px-4 py-3 border border-bdr dark:border-bdr-dark rounded-xl bg-white dark:bg-navy text-navy dark:text-navy-light text-sm resize-none focus:ring-2 focus:ring-brand-200 focus:border-brand outline-none" />
@@ -2448,7 +1733,7 @@ function HomePage(){
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           ${state.versions.map(v=>html`<${ProjectCard} key=${v.id} version=${v} scores=${state.scoresMap[v.id]}
-            onOpen=${()=>{dispatch({type:ACTIONS.SWITCH_VERSION,payload:{versionId:v.id}});dispatch({type:ACTIONS.SET_VIEW,payload:{view:'editor'}});}}
+            onOpen=${()=>handleOpenProject(v.id)}
             onDelete=${()=>handleDeleteProject(v.id)}
           />`)}
         </div>
@@ -2467,7 +1752,35 @@ function HomePage(){
 function AppInner(){
   const{state}=usePRD();
   const isHome=!state.ui.view||state.ui.view==='home';
+  const[chatWidth,setChatWidth]=useState(440);
+  const[dashboardWidth,setDashboardWidth]=useState(220);
+  const dragRef=useRef(null);
+
   if(isHome)return html`<${HomePage} />`;
+
+  const startDrag=(type,e)=>{
+    e.preventDefault();
+    const startX=e.clientX;
+    const startW=type==='chat'?chatWidth:dashboardWidth;
+    const setter=type==='chat'?setChatWidth:setDashboardWidth;
+    const minW=type==='chat'?320:180;
+    const maxW=type==='chat'?600:320;
+    const onMove=(ev)=>{
+      const delta=startX-ev.clientX;
+      setter(Math.max(minW,Math.min(maxW,startW+delta)));
+    };
+    const onUp=()=>{
+      document.removeEventListener('mousemove',onMove);
+      document.removeEventListener('mouseup',onUp);
+      document.body.style.cursor='';
+      document.body.style.userSelect='';
+    };
+    document.body.style.cursor='col-resize';
+    document.body.style.userSelect='none';
+    document.addEventListener('mousemove',onMove);
+    document.addEventListener('mouseup',onUp);
+  };
+
   return html`<div className="h-screen flex flex-col">
     <${TopBar} />
     <div className="flex flex-1 overflow-hidden">
@@ -2475,8 +1788,12 @@ function AppInner(){
       <div className="flex-1 overflow-y-auto p-6 scrollbar-thin">
         <${StepContent} />
       </div>
-      <${RightPanel} />
-      <${CompletenessDashboard} />
+      <div className="w-1 bg-bdr dark:bg-bdr-dark cursor-col-resize hover:bg-brand/40 transition-colors shrink-0 hidden lg:block"
+        onMouseDown=${e=>startDrag('chat',e)} title="拖拽调整宽度" />
+      <${RightPanel} width=${chatWidth} />
+      <div className="w-1 bg-bdr dark:bg-bdr-dark cursor-col-resize hover:bg-brand/40 transition-colors shrink-0 hidden lg:block"
+        onMouseDown=${e=>startDrag('dashboard',e)} title="拖拽调整宽度" />
+      <${CompletenessDashboard} width=${dashboardWidth} />
     </div>
     <${ModalManager} />
     <${ToastContainer} />
